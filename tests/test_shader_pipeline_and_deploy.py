@@ -235,3 +235,146 @@ def test_gui_i18n_and_cli_shader_flags_exist() -> None:
     assert args.deploy_shaders_only is True
     assert args.deploy_ftp == "192.0.2.10"
     assert args.shader_list == Path("/tmp/x.tsv")
+
+
+def test_stage_game_payload_copies_exefs_and_links_romfs(tmp_path: Path) -> None:
+    from builder.pipeline import stage_game_payload
+
+    exefs = tmp_path / "src" / "exefs"
+    romfs = tmp_path / "src" / "romfs"
+    exefs.mkdir(parents=True)
+    romfs.mkdir(parents=True)
+    for fname in ("main", "main.npdm", "sdk", "subsdk0", "rtld"):
+        (exefs / fname).write_bytes(fname.encode() * 4)
+    (romfs / "romfs.bin").write_bytes(b"ROMFS_FAKE_IMAGE_DATA")
+
+    data_out = tmp_path / "out" / "data_totk_ps5"
+    data_out.mkdir(parents=True)
+    staged_exefs, staged_romfs = stage_game_payload(exefs, romfs, data_out)
+
+    assert staged_exefs == data_out / "exefs"
+    for fname in ("main", "main.npdm", "sdk", "subsdk0"):
+        assert (data_out / "exefs" / fname).is_file()
+        assert (data_out / "exefs" / fname).read_bytes() == fname.encode() * 4
+    assert staged_romfs == data_out / "romfs" / "romfs.bin"
+    assert staged_romfs.is_file()
+    assert staged_romfs.read_bytes() == b"ROMFS_FAKE_IMAGE_DATA"
+
+
+def test_deploy_to_ps5_auto_discovers_staged_exefs_and_uploads_missing_romfs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import builder.deploy as deploy_mod
+
+    out_root = tmp_path / "out"
+    title_dir = out_root / "PPSA99199"
+    data_dir = out_root / "data_totk_ps5"
+    (title_dir / "sce_module").mkdir(parents=True)
+    (title_dir / "sce_sys").mkdir(parents=True)
+    (title_dir / "eboot.bin").write_bytes(b"EBOOT")
+    (title_dir / "sce_module" / "libc.prx").write_bytes(b"LIBC")
+    (title_dir / "sce_sys" / "param.json").write_text("{}", encoding="utf-8")
+
+    (data_dir / "exefs").mkdir(parents=True)
+    for fname in ("main", "main.npdm", "sdk", "subsdk0"):
+        (data_dir / "exefs" / fname).write_bytes(b"EXEFS_" + fname.encode())
+    (data_dir / "romfs").mkdir(parents=True)
+    (data_dir / "romfs" / "romfs.bin").write_bytes(b"ROMFS_PAYLOAD")
+    (data_dir / "totk.ini").write_text("TOTK_FULLSCREEN=1\n", encoding="utf-8")
+
+    remote_fs: dict[str, dict[str, int]] = {}
+    uploaded: list[str] = []
+
+    class FakeDeployer:
+        def __init__(self, host: str, port: int, log_fn=None) -> None:
+            pass
+
+        def mkdir_p(self, rdir: str) -> None:
+            deploy_mod._assert_safe_remote(rdir)
+            remote_fs.setdefault(rdir, {})
+
+        def chmod_777(self, rpath: str) -> None:
+            pass
+
+        def list_sizes(self, rdir: str) -> dict[str, int]:
+            return dict(remote_fs.get(rdir, {}))
+
+        def upload_file(
+            self,
+            local_path: Path,
+            remote_path: str,
+            existing_sizes=None,
+            force=False,
+            delete_first=False,
+            atomic=False,
+        ) -> None:
+            deploy_mod._assert_safe_remote(remote_path)
+            parent, name = remote_path.rsplit("/", 1)
+            sz = local_path.stat().st_size
+            if not force and existing_sizes is not None and existing_sizes.get(name) == sz:
+                return
+            remote_fs.setdefault(parent, {})[name] = sz
+            uploaded.append(remote_path)
+
+        def upload_dir(self, local_dir: Path, remote_dir: str, force: bool = False) -> int:
+            return 0
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(deploy_mod, "PS5Deployer", FakeDeployer)
+
+    # Freshly formatted PS5: upload_romfs=False and no explicit exefs_dir/romfs_bin passed
+    deploy_mod.deploy_to_ps5("192.0.2.10", 2121, out_root, upload_romfs=False)
+
+    assert "/data/totk-ps5/exefs/main.npdm" in uploaded
+    assert "/data/totk-ps5/exefs/main" in uploaded
+    assert "/data/totk-ps5/exefs/sdk" in uploaded
+    assert "/data/totk-ps5/exefs/subsdk0" in uploaded
+    assert "/data/totk-ps5/romfs/romfs.bin" in uploaded
+
+    # Second deploy on already-populated PS5 with upload_romfs=False skips romfs.bin
+    uploaded.clear()
+    deploy_mod.deploy_to_ps5("192.0.2.10", 2121, out_root, upload_romfs=False)
+    assert "/data/totk-ps5/romfs/romfs.bin" not in uploaded
+
+
+def test_deploy_to_ps5_fails_loudly_when_fresh_ps5_missing_exefs_or_romfs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import builder.deploy as deploy_mod
+
+    out_root = tmp_path / "out"
+    (out_root / "PPSA99199").mkdir(parents=True)
+    (out_root / "data_totk_ps5").mkdir(parents=True)
+    (out_root / "data_totk_ps5" / "totk.ini").write_text("TOTK_FULLSCREEN=1\n", encoding="utf-8")
+
+    remote_fs: dict[str, dict[str, int]] = {}
+
+    class FakeDeployer:
+        def __init__(self, host: str, port: int, log_fn=None) -> None:
+            pass
+
+        def mkdir_p(self, rdir: str) -> None:
+            remote_fs.setdefault(rdir, {})
+
+        def chmod_777(self, rpath: str) -> None:
+            pass
+
+        def list_sizes(self, rdir: str) -> dict[str, int]:
+            return dict(remote_fs.get(rdir, {}))
+
+        def upload_file(self, local_path: Path, remote_path: str, **kwargs) -> None:
+            parent, name = remote_path.rsplit("/", 1)
+            remote_fs.setdefault(parent, {})[name] = local_path.stat().st_size
+
+        def upload_dir(self, local_dir: Path, remote_dir: str, force: bool = False) -> int:
+            return 0
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(deploy_mod, "PS5Deployer", FakeDeployer)
+
+    with pytest.raises(RuntimeError, match="main.npdm"):
+        deploy_mod.deploy_to_ps5("192.0.2.10", 2121, out_root, upload_romfs=False)

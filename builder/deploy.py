@@ -341,11 +341,14 @@ def deploy_to_ps5(
                 n = d.upload_dir(data_dir / "mods", "/data/totk-ps5/mods")
                 log(f"[ok] Uploaded {len(mod_entries)} mod(s) ({n} files) to /data/totk-ps5/mods")
 
-        # 6. ExeFS binaries
-        if exefs_dir and exefs_dir.is_dir():
+        # 6. ExeFS binaries (auto-discover staged out/data_totk_ps5/exefs when omitted)
+        resolved_exefs = exefs_dir if (exefs_dir and exefs_dir.is_dir()) else (
+            (data_dir / "exefs") if (data_dir / "exefs").is_dir() else None
+        )
+        if resolved_exefs:
             exefs_sizes = d.list_sizes("/data/totk-ps5/exefs")
             for fname in ("main", "main.npdm", "sdk", "subsdk0"):
-                src = exefs_dir / fname
+                src = resolved_exefs / fname
                 if src.is_file():
                     d.upload_file(src, f"/data/totk-ps5/exefs/{fname}", exefs_sizes)
 
@@ -383,11 +386,30 @@ def deploy_to_ps5(
                 d.upload_file(param, "/data/homebrew/PPSA99199/sce_sys/param.json", sys_sizes)
             log("[ok] PPSA99199 title uploaded!")
 
-        # 8. Optional full romfs.bin (~15.86 GiB)
-        if upload_romfs and romfs_bin and romfs_bin.is_file():
-            romfs_sizes = d.list_sizes("/data/totk-ps5/romfs")
-            d.upload_file(romfs_bin, "/data/totk-ps5/romfs/romfs.bin", romfs_sizes)
+        # 8. Full romfs.bin (~15.86 GiB): auto-discover staged copy and upload whenever requested OR missing on PS5
+        resolved_romfs = romfs_bin if (romfs_bin and romfs_bin.is_file()) else (
+            (data_dir / "romfs" / "romfs.bin") if (data_dir / "romfs" / "romfs.bin").is_file() else None
+        )
+        romfs_sizes = d.list_sizes("/data/totk-ps5/romfs")
+        if resolved_romfs and (upload_romfs or "romfs.bin" not in romfs_sizes):
+            d.upload_file(resolved_romfs, "/data/totk-ps5/romfs/romfs.bin", romfs_sizes)
             log("[ok] Full romfs.bin uploaded!")
+
+        # 9. Post-deploy readiness check: never report success if PS5 lacks required ExeFS or RomFS files
+        remote_exefs = d.list_sizes("/data/totk-ps5/exefs")
+        remote_romfs = d.list_sizes("/data/totk-ps5/romfs")
+        missing_remote: list[str] = []
+        for req in ("main", "main.npdm", "sdk", "subsdk0"):
+            if req not in remote_exefs:
+                missing_remote.append(f"/data/totk-ps5/exefs/{req}")
+        if "romfs.bin" not in remote_romfs:
+            missing_remote.append("/data/totk-ps5/romfs/romfs.bin")
+        if missing_remote:
+            raise RuntimeError(
+                "PS5 deploy is INCOMPLETE — the console is missing required game files "
+                f"({', '.join(missing_remote)}). Provide --game/--exefs + --romfs (or run a full build) "
+                "so ExeFS and romfs.bin are uploaded to /data/totk-ps5/."
+            )
 
         log("[ok] PS5 FTP deploy complete!")
     finally:

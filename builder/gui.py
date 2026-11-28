@@ -2059,7 +2059,7 @@ class PS5TotkWindow(QMainWindow):
         self.chk_ftp_ini = self._bind_tr(QCheckBox(), "chk_ftp_ini")
         self.chk_ftp_ini.setChecked(True)
         self.chk_ftp_romfs = self._bind_tr(QCheckBox(), "chk_ftp_romfs")
-        self.chk_ftp_romfs.setChecked(False)
+        self.chk_ftp_romfs.setChecked(True)
         for c in (self.chk_ftp_sh, self.chk_ftp_ini, self.chk_ftp_romfs):
             f_lay.addWidget(c)
 
@@ -2584,6 +2584,10 @@ class PS5TotkWindow(QMainWindow):
         cmd = [str(self.paths.python_bin), "-P", "-u", "-m", "builder.cli", "--out", out_dir]
         if deploy_only:
             cmd.append("--deploy-only")
+            if self.ed_exefs.text().strip():
+                cmd += ["--exefs", self.ed_exefs.text().strip()]
+            if self.ed_romfs.text().strip():
+                cmd += ["--romfs", self.ed_romfs.text().strip()]
         else:
             if self.ed_game.text().strip():
                 cmd += ["--game", self.ed_game.text().strip()]
