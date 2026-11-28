@@ -272,6 +272,15 @@ def main(argv: list[str] | None = None) -> int:
         if args.deploy_shaders_only:
             deploy_shaders_to_ps5(args.deploy_ftp, args.ftp_port, data_out, force=True)
             return 0
+        if not exefs_dir or not romfs_dir:
+            for cand in (
+                data_out,
+                *(work_dir / "extracted" / v for v in ("v143", "v121", "v112", "v110", "v0")),
+            ):
+                if not exefs_dir and (cand / "exefs" / "main.npdm").is_file():
+                    exefs_dir = cand / "exefs"
+                if not romfs_dir and (cand / "romfs" / "romfs.bin").is_file():
+                    romfs_dir = cand / "romfs"
         romfs_bin = (romfs_dir / "romfs.bin") if romfs_dir and (romfs_dir / "romfs.bin").is_file() else None
         deploy_to_ps5(
             host=args.deploy_ftp,

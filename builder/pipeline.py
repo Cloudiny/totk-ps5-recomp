@@ -678,6 +678,47 @@ def pretranslate_ps5_shaders(
     return xlate_id
 
 
+def stage_game_payload(
+    exefs_dir: Path,
+    romfs_dir: Path | None,
+    data_out: Path,
+) -> tuple[Path, Path | None]:
+    """Stage ExeFS binaries and romfs.bin into out/data_totk_ps5/ so the output is 100% self-contained."""
+    exefs_out = data_out / "exefs"
+    exefs_out.mkdir(parents=True, exist_ok=True)
+    for fname in ("main", "main.npdm", "sdk", "subsdk0", "rtld"):
+        src = exefs_dir / fname
+        if src.is_file():
+            dst = exefs_out / fname
+            if not (dst.is_file() and dst.stat().st_size == src.stat().st_size):
+                shutil.copy2(src, dst)
+
+    staged_romfs: Path | None = None
+    if romfs_dir and (romfs_dir / "romfs.bin").is_file():
+        src_romfs = (romfs_dir / "romfs.bin").resolve()
+        romfs_out_dir = data_out / "romfs"
+        romfs_out_dir.mkdir(parents=True, exist_ok=True)
+        dst_romfs = romfs_out_dir / "romfs.bin"
+        same_target = False
+        if dst_romfs.exists() or dst_romfs.is_symlink():
+            try:
+                same_target = dst_romfs.resolve() == src_romfs or os.path.samefile(dst_romfs, src_romfs)
+            except OSError:
+                same_target = False
+            if not same_target:
+                dst_romfs.unlink()
+        if not same_target:
+            try:
+                os.link(src_romfs, dst_romfs)
+            except OSError:
+                try:
+                    os.symlink(src_romfs, dst_romfs)
+                except OSError:
+                    shutil.copy2(src_romfs, dst_romfs)
+        staged_romfs = dst_romfs
+    return exefs_out, staged_romfs
+
+
 def stage_ps5_mods(mod_sources: list[Path] | None, data_out: Path) -> list[str]:
     """Stage user RomFS mod folders or .zip archives into data_out/mods/<mod_name>/."""
     if not mod_sources:
@@ -1095,7 +1136,8 @@ def build_full_ps5_game(
         if src.is_file():
             shutil.copy2(src, sce_sys_out / fname)
 
-    # Step 7: Stage /data/totk-ps5/ payload (romfs-index.bin, PS prompts, shaders, mods, PS5 totk.ini)
+    # Step 7: Stage /data/totk-ps5/ payload (exefs, romfs.bin, romfs-index.bin, PS prompts, shaders, mods, PS5 totk.ini)
+    stage_game_payload(exefs_dir, romfs_dir, data_out)
     if idx_bin and idx_bin.is_file():
         shutil.copy2(idx_bin, data_out / "romfs-index.bin")
 
