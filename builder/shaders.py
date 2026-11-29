@@ -508,6 +508,18 @@ def update_and_repack_ps5_shaders(
             "Selecciona tu RomFS extraído (o carpeta de caché previo con seed-programs.bin) para pre-traducir."
         )
 
+    import tempfile
+
+    fast_base: Path | None = None
+    for cand_tmp in (Path("/tmp"), Path.home() / ".cache" / "ps5-totk-builder"):
+        try:
+            cand_tmp.mkdir(parents=True, exist_ok=True)
+            if shutil.disk_usage(cand_tmp).free >= 4 * (1024**3):
+                fast_base = cand_tmp
+                break
+        except OSError:
+            continue
+
     env = os.environ.copy()
     env["TOTK_ZERO_LOCALS"] = "0"
     prep_override_raw = env.get("PS5_PREPARE_THREADS") or env.get("TOTK_PREPARE_THREADS") or ""
@@ -517,27 +529,38 @@ def update_and_repack_ps5_shaders(
     env["TOTK_XLATE_PROCS"] = str(xlate_procs)
     env["TOTK_PREPARE_THREADS"] = str(prep_threads)
     env["TOTK_XLATE"] = str(totk_xlate)
-    env["TOTK_SHADER_CACHE"] = str(stage_cache)
     env["TOTK_XLATE_ID"] = xlate_id
 
-    log(
-        f"[shaders] Translating missing PS5 RADV + mvprev variants "
-        f"(xlate_id={xlate_id[:16]}, threads={prep_threads}, procs={xlate_procs})..."
-    )
-    res = subprocess.run(
-        [str(prep_mvprev), str(stage_dir), str(max(2, min(prep_threads, 12))), str(xlate_procs)],
-        cwd=str(stage_dir),
-        env=env,
-    )
-    if res.returncode != 0:
-        raise RuntimeError(f"prep_mvprev failed with exit code {res.returncode}")
+    with tempfile.TemporaryDirectory(
+        prefix="totk_ps5_sc_",
+        dir=str(fast_base) if fast_base else None,
+    ) as fast_sc_str:
+        fast_sc = Path(fast_sc_str)
+        if stage_pack.is_file():
+            shutil.copy2(stage_pack, fast_sc / "shader-cache.pack")
+        env["TOTK_SHADER_CACHE"] = str(fast_sc)
 
-    log("[shaders] Repacking shader-cache.pack...")
-    subprocess.run([str(paths.python_bin), str(pack_py), str(stage_cache)], check=True)
+        log(
+            f"[shaders] Translating missing PS5 RADV + mvprev variants "
+            f"(xlate_id={xlate_id[:16]}, threads={prep_threads}, procs={xlate_procs}, scratch={fast_sc})..."
+        )
+        res = subprocess.run(
+            [str(prep_mvprev), str(stage_dir), str(max(2, min(prep_threads, 12))), str(xlate_procs)],
+            cwd=str(stage_dir),
+            env=env,
+        )
+        if res.returncode != 0:
+            raise RuntimeError(f"prep_mvprev failed with exit code {res.returncode}")
 
-    dst_pack = out_cache / "shader-cache.pack"
-    if stage_pack.is_file() and stage_pack.resolve() != dst_pack.resolve():
-        shutil.copy2(stage_pack, dst_pack)
+        log("[shaders] Repacking shader-cache.pack...")
+        subprocess.run([str(paths.python_bin), str(pack_py), str(fast_sc)], check=True)
+
+        packed_fast = fast_sc / "shader-cache.pack"
+        dst_pack = out_cache / "shader-cache.pack"
+        if packed_fast.is_file():
+            shutil.copy2(packed_fast, dst_pack)
+            if stage_pack.resolve() != dst_pack.resolve():
+                shutil.copy2(packed_fast, stage_pack)
     stage_prep = stage_dir / "shader-prepared.bin"
     dst_prep = out_data_dir / "shader-prepared.bin"
     if stage_prep.is_file() and stage_prep.resolve() != dst_prep.resolve():

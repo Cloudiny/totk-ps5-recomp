@@ -649,6 +649,18 @@ def pretranslate_ps5_shaders(
                 ans_path.write_bytes(bytes(raw) + bytes(mv_recs))
                 print(f"[ps5-totk] Added {vs_n} mvprev VS records to seed-answers.bin (total {n + vs_n})")
 
+    import tempfile
+
+    fast_base: Path | None = None
+    for cand_tmp in (Path("/tmp"), Path.home() / ".cache" / "ps5-totk-builder"):
+        try:
+            cand_tmp.mkdir(parents=True, exist_ok=True)
+            if shutil.disk_usage(cand_tmp).free >= 4 * (1024**3):
+                fast_base = cand_tmp
+                break
+        except OSError:
+            continue
+
     env = os.environ.copy()
     env["TOTK_ZERO_LOCALS"] = "0"
     prep_override_raw = env.get("PS5_PREPARE_THREADS") or env.get("TOTK_PREPARE_THREADS") or ""
@@ -657,37 +669,48 @@ def pretranslate_ps5_shaders(
     xlate_procs = max(1, min(jobs, prep_threads, 10))
     env["TOTK_XLATE_PROCS"] = str(xlate_procs)
     env["TOTK_PREPARE_THREADS"] = str(prep_threads)
-    if prep_mvprev:
-        env["TOTK_XLATE"] = str(stage_dir / "totk_xlate")
-        env["TOTK_SHADER_CACHE"] = str(stage_dir / "shader-cache")
-        if (stage_dir / "totk_xlate.id").is_file():
-            xlate_id = (stage_dir / "totk_xlate.id").read_text(encoding="utf-8").strip() or xlate_id
-        env["TOTK_XLATE_ID"] = xlate_id
-        print(
-            f"[ps5-totk] Translating all shaders + mvprev for PS5 RADV "
-            f"(TOTK_ZERO_LOCALS=0, workers={prep_threads}, xlate_procs={xlate_procs})..."
-        )
-        res = subprocess.run(
-            [str(stage_dir / "prep_mvprev"), str(stage_dir), str(max(2, min(prep_threads, 12))), str(xlate_procs)],
-            cwd=str(stage_dir),
-            env=env,
-        )
-        if res.returncode != 0:
-            raise RuntimeError(f"prep_mvprev failed with exit code {res.returncode}")
-    else:
-        print("[ps5-totk] Translating shaders for PS5 RADV (TOTK_ZERO_LOCALS=0)...")
-        res = subprocess.run([str(stage_dir / "totk"), "--prepare-shaders"], cwd=str(stage_dir), env=env)
-        if res.returncode != 0:
-            raise RuntimeError(f"totk --prepare-shaders failed with exit code {res.returncode}")
 
-    print("[ps5-totk] Packing shader-cache.pack for PS5...")
-    run_cmd(
-        [str(paths.python_bin), str(pack_py), str(stage_dir / "shader-cache")],
-        "pack_shader_cache.py",
-    )
-    packed_src = stage_dir / "shader-cache" / "shader-cache.pack"
-    if packed_src.is_file():
-        shutil.copy2(packed_src, sc_out / "shader-cache.pack")
+    with tempfile.TemporaryDirectory(
+        prefix="totk_ps5_sc_",
+        dir=str(fast_base) if fast_base else None,
+    ) as fast_sc_str:
+        fast_sc_dir = Path(fast_sc_str)
+        existing_pack = sc_out / "shader-cache.pack"
+        if existing_pack.is_file():
+            shutil.copy2(existing_pack, fast_sc_dir / "shader-cache.pack")
+
+        if prep_mvprev:
+            env["TOTK_XLATE"] = str(stage_dir / "totk_xlate")
+            env["TOTK_SHADER_CACHE"] = str(fast_sc_dir)
+            if (stage_dir / "totk_xlate.id").is_file():
+                xlate_id = (stage_dir / "totk_xlate.id").read_text(encoding="utf-8").strip() or xlate_id
+            env["TOTK_XLATE_ID"] = xlate_id
+            print(
+                f"[ps5-totk] Translating all shaders + mvprev for PS5 RADV "
+                f"(TOTK_ZERO_LOCALS=0, workers={prep_threads}, xlate_procs={xlate_procs}, scratch={fast_sc_dir})..."
+            )
+            res = subprocess.run(
+                [str(stage_dir / "prep_mvprev"), str(stage_dir), str(max(2, min(prep_threads, 12))), str(xlate_procs)],
+                cwd=str(stage_dir),
+                env=env,
+            )
+            if res.returncode != 0:
+                raise RuntimeError(f"prep_mvprev failed with exit code {res.returncode}")
+        else:
+            env["TOTK_SHADER_CACHE"] = str(fast_sc_dir)
+            print("[ps5-totk] Translating shaders for PS5 RADV (TOTK_ZERO_LOCALS=0)...")
+            res = subprocess.run([str(stage_dir / "totk"), "--prepare-shaders"], cwd=str(stage_dir), env=env)
+            if res.returncode != 0:
+                raise RuntimeError(f"totk --prepare-shaders failed with exit code {res.returncode}")
+
+        print("[ps5-totk] Packing shader-cache.pack for PS5...")
+        run_cmd(
+            [str(paths.python_bin), str(pack_py), str(fast_sc_dir)],
+            "pack_shader_cache.py",
+        )
+        packed_src = fast_sc_dir / "shader-cache.pack"
+        if packed_src.is_file():
+            shutil.copy2(packed_src, sc_out / "shader-cache.pack")
     for fname in ("shader-prepared.bin", "shader-programs.bin", "shader-answers.bin", "totk_xlate.id"):
         src = stage_dir / fname
         if src.is_file():
