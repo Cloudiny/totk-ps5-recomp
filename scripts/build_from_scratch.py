@@ -254,6 +254,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", type=Path, default=None, help="Output folder for game build")
     ap.add_argument("--deploy-ftp", default=None, help="PS5 IP to deploy game after building")
     ap.add_argument("--ftp-port", type=int, default=2121, help="PS5 FTP port (default: 2121)")
+    ap.add_argument("--storage", default="/data", help="PS5 storage root (/data, /mnt/ext1, /mnt/ext0, /mnt/usb0)")
     args = ap.parse_args(argv)
 
     upstream_dir = (
@@ -270,8 +271,32 @@ def main(argv: list[str] | None = None) -> int:
     ensure_hactool(upstream_dir, force=args.force)
     ensure_xlate_tools(upstream_dir, force=args.force)
 
+    rt_obj_dir = PROJECT_ROOT / "build" / "probe_rt_obj"
+    if args.force or not rt_obj_dir.is_dir() or len(list(rt_obj_dir.rglob("*.o"))) < 120:
+        _run(
+            [sys.executable, str(PROJECT_ROOT / "scripts" / "probe_runtime_compile.py")],
+            "cross-compile upstream TOTK runtime objects for PS5",
+            cwd=PROJECT_ROOT,
+            env=env,
+        )
+    else:
+        print(f"[ok] PS5 runtime objects already ready: {rt_obj_dir}")
+
+    ps5_src_mtime = max((p.stat().st_mtime for p in (PROJECT_ROOT / "ps5").glob("*.c")), default=0.0)
+    link_rt_dir = PROJECT_ROOT / "build" / "link_rt"
+    platform_o = link_rt_dir / "platform_ps5.o"
+    if args.force or not platform_o.is_file() or platform_o.stat().st_mtime < ps5_src_mtime:
+        _run(
+            [sys.executable, str(PROJECT_ROOT / "scripts" / "link_runtime_ps5.py")],
+            "cross-compile PS5 platform backend objects (platform_ps5, trophies_ps5, etc.)",
+            cwd=PROJECT_ROOT,
+            env=env,
+        )
+    else:
+        print(f"[ok] PS5 backend objects already ready: {link_rt_dir}")
+
     rt_lib = PROJECT_ROOT / "build" / "libtotkrt_ps5.a"
-    if args.force or not rt_lib.is_file():
+    if args.force or not rt_lib.is_file() or rt_lib.stat().st_mtime < platform_o.stat().st_mtime:
         _run(
             [sys.executable, "-m", "builder.cli", "--build-runtime-lib", "--jobs", str(args.jobs)],
             "compile libtotkrt_ps5.a (PS5 runtime archive)",
@@ -310,7 +335,15 @@ def main(argv: list[str] | None = None) -> int:
         if args.out:
             cmd += ["--out", str(args.out.resolve())]
         if args.deploy_ftp:
-            cmd += ["--deploy-ftp", args.deploy_ftp, "--ftp-port", str(args.ftp_port), "--deploy-romfs"]
+            cmd += [
+                "--deploy-ftp",
+                args.deploy_ftp,
+                "--ftp-port",
+                str(args.ftp_port),
+                "--storage",
+                args.storage,
+                "--deploy-romfs",
+            ]
         _run(cmd, "build and deploy TOTK PS5 using newly built AppImage")
 
     print(f"[ok] Fresh-clone bootstrap complete: {OUT_APPIMAGE}")

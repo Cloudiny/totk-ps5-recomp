@@ -248,10 +248,16 @@ static void enqueue_banner_locked(int idx) {
     g_banner_tail = next;
 }
 
+extern const char *totk_ps5_data_root(void);
+
 static void resolve_paths_locked(void) {
     if (g_json_path[0]) return;
+    char fallback[300];
     const char *prof = getenv("TOTK_PROFILE_DIR");
-    if (!prof || !*prof) prof = "/data/totk-ps5/saves";
+    if (!prof || !*prof) {
+        snprintf(fallback, sizeof(fallback), "%s/saves", totk_ps5_data_root());
+        prof = fallback;
+    }
     snprintf(g_json_path, sizeof(g_json_path), "%s/trophies.json", prof);
 
     const char *slash = strrchr(prof, '/');

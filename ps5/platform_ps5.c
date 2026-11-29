@@ -236,18 +236,88 @@ static void ps5_start_watchdog(void) {
     }
 }
 
+/* ---- Dynamic PS5 Storage Root (/data, /mnt/ext1 M.2, /mnt/ext0, /mnt/usb0) ---- */
+const char *totk_ps5_data_root(void) {
+    static char root[256];
+    if (root[0]) return root;
+
+    /* 1. Explicit storage marker written beside eboot.bin by FTP deployer */
+    FILE *f = fopen("/app0/totk_data_root.txt", "r");
+    if (f) {
+        char buf[256];
+        if (fgets(buf, sizeof(buf), f)) {
+            size_t len = strlen(buf);
+            while (len > 0 && (buf[len - 1] == '\n' || buf[len - 1] == '\r' || buf[len - 1] == ' ' || buf[len - 1] == '/'))
+                buf[--len] = '\0';
+            if (len > 1 && buf[0] == '/') {
+                snprintf(root, sizeof(root), "%s", buf);
+                fclose(f);
+                return root;
+            }
+        }
+        fclose(f);
+    }
+
+    /* 2. Explicit environment override */
+    const char *env = getenv("TOTK_PS5_DATA_ROOT");
+    if (env && env[0] == '/') {
+        snprintf(root, sizeof(root), "%s", env);
+        return root;
+    }
+
+    /* 3. Auto-probe M.2 (/mnt/ext1), extended/USB (/mnt/ext0, /mnt/usb0), then internal (/data) */
+    static const char *const candidates[] = {
+        "/mnt/ext1/totk-ps5",
+        "/mnt/ext0/totk-ps5",
+        "/mnt/usb0/totk-ps5",
+        "/data/totk-ps5",
+    };
+    for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); ++i) {
+        char probe[300];
+        struct stat st;
+        snprintf(probe, sizeof(probe), "%s/totk.ini", candidates[i]);
+        if (stat(probe, &st) == 0) {
+            snprintf(root, sizeof(root), "%s", candidates[i]);
+            return root;
+        }
+        snprintf(probe, sizeof(probe), "%s/exefs/main.npdm", candidates[i]);
+        if (stat(probe, &st) == 0) {
+            snprintf(root, sizeof(root), "%s", candidates[i]);
+            return root;
+        }
+    }
+
+    snprintf(root, sizeof(root), "/data/totk-ps5");
+    return root;
+}
+
 /* ---- Per-PS5-User Save Isolation ---- */
 static void ps5_init_user_profile(void) {
-    /* Ensure base saves root exists */
-    mkdir("/data/totk-ps5", 0777);
-    mkdir("/data/totk-ps5/saves", 0777);
+    const char *base = totk_ps5_data_root();
+    char saves_root[300];
+    char exefs_dir[300];
+    char romfs_dir[300];
+    char mods_dir[300];
+    snprintf(saves_root, sizeof(saves_root), "%s/saves", base);
+    snprintf(exefs_dir, sizeof(exefs_dir), "%s/exefs", base);
+    snprintf(romfs_dir, sizeof(romfs_dir), "%s/romfs", base);
+    snprintf(mods_dir, sizeof(mods_dir), "%s/mods", base);
+
+    /* Ensure base saves root exists and export dynamic paths for portable_paths() */
+    mkdir(base, 0777);
+    mkdir(saves_root, 0777);
+    setenv("TOTK_EXEFS", exefs_dir, 0);
+    setenv("TOTK_ROMFS", romfs_dir, 0);
+    setenv("TOTK_MODS_DIR", mods_dir, 0);
+    totk_ps5_klogf("[totk-ps5] storage: active data root -> %s\n", base);
 
     int32_t init_rc = sceUserServiceInitialize(NULL);
     (void)init_rc; /* 0x80960003 ALREADY_INITIALIZED is fine */
 
     int32_t uid = 0;
     if (sceUserServiceGetInitialUser(&uid) != 0 || uid <= 0) {
-        totk_ps5_klogf("[totk-ps5] user-save: GetInitialUser unavailable, using shared /data/totk-ps5/saves\n");
+        setenv("TOTK_PROFILE_DIR", saves_root, 1);
+        totk_ps5_klogf("[totk-ps5] user-save: GetInitialUser unavailable, using shared %s\n", saves_root);
         return;
     }
 
@@ -257,15 +327,17 @@ static void ps5_init_user_profile(void) {
         snprintf(uname, sizeof(uname), "user_%08x", (unsigned)uid);
     }
 
-    char user_dir[256];
-    snprintf(user_dir, sizeof(user_dir), "/data/totk-ps5/saves/user_%08x", (unsigned)uid);
+    char user_dir[320];
+    snprintf(user_dir, sizeof(user_dir), "%s/user_%08x", saves_root, (unsigned)uid);
 
-    /* One-time lossless migration of legacy shared /data/totk-ps5/saves/save -> first user's folder */
+    /* One-time lossless migration of legacy shared <base>/saves/save -> first user's folder */
+    char legacy_save[320];
+    snprintf(legacy_save, sizeof(legacy_save), "%s/save", saves_root);
     struct stat st_legacy;
-    int has_legacy = (stat("/data/totk-ps5/saves/save", &st_legacy) == 0 && S_ISDIR(st_legacy.st_mode));
+    int has_legacy = (stat(legacy_save, &st_legacy) == 0 && S_ISDIR(st_legacy.st_mode));
     if (has_legacy) {
         int has_any_user_dir = 0;
-        DIR *d = opendir("/data/totk-ps5/saves");
+        DIR *d = opendir(saves_root);
         if (d) {
             struct dirent *de;
             while ((de = readdir(d)) != NULL) {
@@ -282,8 +354,8 @@ static void ps5_init_user_profile(void) {
                 "account.uid", "save", "save-backup", "save-tx", "temp", "cache", "playtime.txt", "resolution"
             };
             for (size_t i = 0; i < sizeof(legacy_items) / sizeof(legacy_items[0]); ++i) {
-                char src[320], dst[320];
-                snprintf(src, sizeof(src), "/data/totk-ps5/saves/%s", legacy_items[i]);
+                char src[360], dst[360];
+                snprintf(src, sizeof(src), "%s/%s", saves_root, legacy_items[i]);
                 snprintf(dst, sizeof(dst), "%s/%s", user_dir, legacy_items[i]);
                 rename(src, dst);
             }
@@ -1674,7 +1746,7 @@ int plat_full_path(const char *path, char *out, size_t cap) {
         strcpy(out, path);
         return 1;
     }
-    int n = snprintf(out, cap, "/data/totk-ps5/%s", path);
+    int n = snprintf(out, cap, "%s/%s", totk_ps5_data_root(), path);
     return n > 0 && (size_t)n < cap;
 }
 
@@ -1974,14 +2046,15 @@ int plat_file_fsync(PlatFile *f) {
 }
 
 int plat_temp_dir(char *out, size_t cap) {
-    const char *d = "/data/totk-ps5/tmp";
+    char d[300];
+    snprintf(d, sizeof(d), "%s/tmp", totk_ps5_data_root());
     plat_file_mkdir_p(d);
     int n = snprintf(out, cap, "%s", d);
     return n > 0 && (size_t)n < cap;
 }
 
 int plat_exe_path(char *out, size_t cap) {
-    int n = snprintf(out, cap, "/data/totk-ps5/eboot.bin");
+    int n = snprintf(out, cap, "%s/eboot.bin", totk_ps5_data_root());
     return n > 0 && (size_t)n < cap;
 }
 

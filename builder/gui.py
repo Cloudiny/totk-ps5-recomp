@@ -35,7 +35,14 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from .deploy import PS5_LAYOUT_TEXT, PS5Deployer
+from .deploy import (
+    PS5_LAYOUT_TEXT,
+    STORAGE_LABELS,
+    PS5Deployer,
+    discover_ps5_storages,
+    normalize_storage_root,
+    storage_paths,
+)
 from .gamebanana import (
     GB_CATEGORIES,
     GBFile,
@@ -154,6 +161,9 @@ I18N: dict[str, dict[str, str]] = {
         "lbl_ip": "IP local de la PS5",
         "lbl_port": "Puerto FTP",
         "btn_connect_ps5": "Conectar a PS5",
+        "lbl_storage": "Almacenamiento en PS5",
+        "conn_pick_storage": "Almacenamiento detectado — elige dónde instalar juego y partidas:",
+        "conn_use_storage": "Usar este almacenamiento",
         "chk_ftp_sh": "Subir shader-cache.pack (caché RADV + mvprev pre-traducido)",
         "chk_ftp_ini": "Subir / actualizar /data/totk-ps5/totk.ini",
         "chk_ftp_romfs": "Subir también romfs.bin (~15.86 GiB · solo primera instalación)",
@@ -255,6 +265,9 @@ I18N: dict[str, dict[str, str]] = {
         "lbl_ip": "PS5 Local IP",
         "lbl_port": "FTP Port",
         "btn_connect_ps5": "Connect to PS5",
+        "lbl_storage": "PS5 Storage",
+        "conn_pick_storage": "Storage detected — choose where to install game and saves:",
+        "conn_use_storage": "Use selected storage",
         "chk_ftp_sh": "Upload shader-cache.pack (pre-translated RADV + mvprev)",
         "chk_ftp_ini": "Upload / overwrite /data/totk-ps5/totk.ini",
         "chk_ftp_romfs": "Also upload romfs.bin (~15.86 GiB · first install only)",
@@ -789,6 +802,7 @@ class ModInstallWorker(QThread):
         host: str,
         port: int,
         is_es: bool,
+        storage_root: str = "/data",
         parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
@@ -799,6 +813,7 @@ class ModInstallWorker(QThread):
         self._host = host
         self._port = port
         self._is_es = is_es
+        self._storage_root = normalize_storage_root(storage_root)
 
     def run(self) -> None:
         try:
@@ -873,13 +888,14 @@ class ModInstallWorker(QThread):
                         else f"▲  Uploading {staged_dir.name} to PS5 ({cur_f}/{total_files} files)...",
                     )
 
+            _, remote_data = storage_paths(self._storage_root)
             dep = PS5Deployer(self._host, self._port, log_fn=_ftp_log)
             try:
-                remote_mod = f"/data/totk-ps5/mods/{staged_dir.name}"
+                remote_mod = f"{remote_data}/mods/{staged_dir.name}"
                 dep.mkdir_p(remote_mod)
                 dep.chmod_777(remote_mod)
                 dep.upload_dir(staged_dir, remote_mod, force=True)
-                dirs = dep.list_dirs("/data/totk-ps5/mods")
+                dirs = dep.list_dirs(f"{remote_data}/mods")
             finally:
                 dep.close()
 
@@ -897,18 +913,24 @@ class PS5ConnectDialog(QDialog):
         initial_host: str,
         initial_port: str,
         *,
+        initial_storage: str = "/data",
+        is_es: bool = True,
         startup: bool = False,
     ) -> None:
         super().__init__(parent)
         self._tr = tr
+        self._is_es = is_es
         self.connected_host = ""
         self.connected_port = 2121
+        self.selected_storage = normalize_storage_root(initial_storage)
+        self.detected_storages: list[tuple[str, str, str]] = [("/data", *STORAGE_LABELS["/data"])]
         self.ps5_mods: list[str] = []
         self._worker: FnWorker | None = None
+        self._awaiting_storage_confirm = False
 
         self.setWindowTitle(tr("conn_title"))
         self.setModal(True)
-        self.setFixedWidth(480)
+        self.setFixedWidth(510)
 
         root_lay = QVBoxLayout(self)
         root_lay.setContentsMargins(14, 14, 14, 14)
@@ -960,6 +982,21 @@ class PS5ConnectDialog(QDialog):
         row.addLayout(col_pt)
         lay.addLayout(row)
 
+        # Storage picker (revealed once FTP probes PS5 drives)
+        self.storage_box = QWidget()
+        s_lay = QVBoxLayout(self.storage_box)
+        s_lay.setContentsMargins(0, 4, 0, 0)
+        s_lay.setSpacing(6)
+        lbl_st = QLabel(tr("conn_pick_storage"))
+        lbl_st.setObjectName("FieldLabel")
+        lbl_st.setWordWrap(True)
+        self.cb_storage = QComboBox()
+        self.cb_storage.setMinimumHeight(40)
+        s_lay.addWidget(lbl_st)
+        s_lay.addWidget(self.cb_storage)
+        self.storage_box.hide()
+        lay.addWidget(self.storage_box)
+
         self.lbl_msg = QLabel("")
         self.lbl_msg.setWordWrap(True)
         self.lbl_msg.setStyleSheet(f"font-size: 12.5px; color: {C_GOLD}; min-height: 20px;")
@@ -977,12 +1014,18 @@ class PS5ConnectDialog(QDialog):
         self.btn_go = QPushButton(f"🔌  {tr('conn_btn')}")
         self.btn_go.setObjectName("PrimaryEmerald")
         self.btn_go.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_go.clicked.connect(self._do_connect)
+        self.btn_go.clicked.connect(self._on_primary_click)
         btns.addWidget(self.btn_go)
         lay.addLayout(btns)
 
         root_lay.addWidget(frame)
         self.ed_ip.setFocus()
+
+    def _on_primary_click(self) -> None:
+        if self._awaiting_storage_confirm:
+            self._confirm_storage()
+        else:
+            self._do_connect()
 
     def _do_connect(self) -> None:
         host = self.ed_ip.text().strip()
@@ -995,23 +1038,74 @@ class PS5ConnectDialog(QDialog):
         self.lbl_msg.setStyleSheet(f"font-size: 12.5px; color: {C_GOLD};")
         self.lbl_msg.setText(self._tr("conn_testing"))
 
-        def _work() -> list[str]:
+        def _work() -> tuple[list[tuple[str, str, str]], list[str]]:
+            storages = discover_ps5_storages(host, port, timeout=6)
+            roots = [s[0] for s in storages]
+            pick = self.selected_storage if self.selected_storage in roots else "/data"
+            _, rdata = storage_paths(pick)
             dep = PS5Deployer(host, port, timeout=6, log_fn=lambda _m: None)
             try:
-                return dep.list_dirs("/data/totk-ps5/mods")
+                mods = dep.list_dirs(f"{rdata}/mods")
             finally:
                 dep.close()
+            return storages, mods
 
         self._worker = FnWorker(_work, self)
-        self._worker.done.connect(lambda dirs: self._on_ok(host, port, dirs))
+        self._worker.done.connect(lambda res: self._on_ok(host, port, res[0], res[1]))
         self._worker.failed.connect(self._on_fail)
         self._worker.start()
 
-    def _on_ok(self, host: str, port: int, dirs: list[str]) -> None:
+    def _on_ok(self, host: str, port: int, storages: list[tuple[str, str, str]], dirs: list[str]) -> None:
         self.connected_host = host
         self.connected_port = port
+        self.detected_storages = list(storages)
         self.ps5_mods = list(dirs)
+
+        self.cb_storage.clear()
+        sel_idx = 0
+        for i, (root, lbl_es, lbl_en) in enumerate(storages):
+            self.cb_storage.addItem(lbl_es if self._is_es else lbl_en, root)
+            if root == self.selected_storage:
+                sel_idx = i
+        self.cb_storage.setCurrentIndex(sel_idx)
+
+        if len(storages) > 1:
+            self._awaiting_storage_confirm = True
+            self.storage_box.show()
+            self.ed_ip.setEnabled(False)
+            self.ed_port.setEnabled(False)
+            self.btn_go.setText(f"✔  {self._tr('conn_use_storage')}")
+            self.btn_go.setEnabled(True)
+            self.lbl_msg.setStyleSheet(f"font-size: 12.5px; color: {C_ACCENT};")
+            self.lbl_msg.setText(
+                f"PS5 conectada ({len(storages)} unidades detectadas)."
+                if self._is_es
+                else f"PS5 connected ({len(storages)} storage drives detected)."
+            )
+            self.adjustSize()
+            return
+
+        self.selected_storage = storages[0][0]
         self.accept()
+
+    def _confirm_storage(self) -> None:
+        chosen = self.cb_storage.currentData() or "/data"
+        self.selected_storage = normalize_storage_root(str(chosen))
+        self.btn_go.setEnabled(False)
+        host, port = self.connected_host, self.connected_port
+        _, rdata = storage_paths(self.selected_storage)
+
+        def _list_mods() -> list[str]:
+            dep = PS5Deployer(host, port, timeout=6, log_fn=lambda _m: None)
+            try:
+                return dep.list_dirs(f"{rdata}/mods")
+            finally:
+                dep.close()
+
+        self._worker = FnWorker(_list_mods, self)
+        self._worker.done.connect(lambda dirs: (setattr(self, "ps5_mods", list(dirs)), self.accept()))
+        self._worker.failed.connect(lambda _err: self.accept())
+        self._worker.start()
 
     def _on_fail(self, err: str) -> None:
         self.btn_go.setEnabled(True)
@@ -2054,6 +2148,22 @@ class PS5TotkWindow(QMainWindow):
         row.addLayout(col_btn)
         f_lay.addLayout(row)
 
+        st_row = QVBoxLayout()
+        st_row.setSpacing(5)
+        l_st = self._bind_tr(QLabel(), "lbl_storage")
+        l_st.setObjectName("FieldLabel")
+        self.cb_ftp_storage = QComboBox()
+        self.cb_ftp_storage.setMinimumHeight(40)
+        saved_st = self.prefs.get("storage_root", "/data")
+        for root, (lbl_es, lbl_en) in STORAGE_LABELS.items():
+            self.cb_ftp_storage.addItem(lbl_es if self.lang == "es" else lbl_en, root)
+        idx = self.cb_ftp_storage.findData(saved_st)
+        self.cb_ftp_storage.setCurrentIndex(idx if idx >= 0 else 0)
+        self.cb_ftp_storage.currentIndexChanged.connect(self._on_storage_changed)
+        st_row.addWidget(l_st)
+        st_row.addWidget(self.cb_ftp_storage)
+        f_lay.addLayout(st_row)
+
         self.chk_ftp_sh = self._bind_tr(QCheckBox(), "chk_ftp_sh")
         self.chk_ftp_sh.setChecked(True)
         self.chk_ftp_ini = self._bind_tr(QCheckBox(), "chk_ftp_ini")
@@ -2156,6 +2266,21 @@ class PS5TotkWindow(QMainWindow):
         self._rebuild_installed_lists()
         self._refresh_shader_status()
 
+    def _current_storage_root(self) -> str:
+        if hasattr(self, "cb_ftp_storage"):
+            val = self.cb_ftp_storage.currentData()
+            if val:
+                return normalize_storage_root(str(val))
+        return normalize_storage_root(self.prefs.get("storage_root", "/data"))
+
+    def _on_storage_changed(self) -> None:
+        root = self._current_storage_root()
+        self.prefs["storage_root"] = root
+        _save_prefs(self.prefs)
+        if self.ps5_connected:
+            self.lbl_status_dot.setText(f"●  PS5 ({self.ed_ftp_host.text().strip()} · {root})")
+            self.refresh_ps5_mods()
+
     # ---- PS5 Connection Handling ----
     def open_ps5_connect_modal(self, *, startup: bool = False, on_connected: Callable[[], None] | None = None) -> None:
         dlg = PS5ConnectDialog(
@@ -2163,21 +2288,34 @@ class PS5TotkWindow(QMainWindow):
             self.tr_key,
             self.ed_ftp_host.text().strip(),
             self.ed_ftp_port.text().strip() or "2121",
+            initial_storage=self._current_storage_root(),
+            is_es=(self.lang == "es"),
             startup=startup,
         )
         if dlg.exec() == QDialog.DialogCode.Accepted:
             self.ed_ftp_host.setText(dlg.connected_host)
             self.ed_ftp_port.setText(str(dlg.connected_port))
+            self.cb_ftp_storage.blockSignals(True)
+            self.cb_ftp_storage.clear()
+            for root, lbl_es, lbl_en in dlg.detected_storages:
+                self.cb_ftp_storage.addItem(lbl_es if self.lang == "es" else lbl_en, root)
+            idx = self.cb_ftp_storage.findData(dlg.selected_storage)
+            self.cb_ftp_storage.setCurrentIndex(idx if idx >= 0 else 0)
+            self.cb_ftp_storage.blockSignals(False)
             self.prefs["ftp_host"] = dlg.connected_host
             self.prefs["ftp_port"] = str(dlg.connected_port)
+            self.prefs["storage_root"] = dlg.selected_storage
             _save_prefs(self.prefs)
             self.ps5_connected = True
             self.ps5_mods = dlg.ps5_mods
-            self.lbl_status_dot.setText(f"●  PS5 ({dlg.connected_host})")
+            self.lbl_status_dot.setText(f"●  PS5 ({dlg.connected_host} · {dlg.selected_storage})")
             self.lbl_status_dot.setStyleSheet(f"font-size: 12.5px; font-weight: 700; color: {C_ACCENT};")
             self._update_installed_tab_label()
             self._rebuild_installed_lists()
-            self.append_log(f"[ok] PS5 connected at {dlg.connected_host}:{dlg.connected_port} ({len(self.ps5_mods)} mods installed).\n")
+            self.append_log(
+                f"[ok] PS5 connected at {dlg.connected_host}:{dlg.connected_port} "
+                f"[storage: {dlg.selected_storage}] ({len(self.ps5_mods)} mods installed).\n"
+            )
             if on_connected:
                 on_connected()
 
@@ -2321,10 +2459,12 @@ class PS5TotkWindow(QMainWindow):
         self.pb_inst.setRange(0, 0)
         self.install_banner.show()
         self.lbl_mods_foot.setText(self.lbl_inst_stage.text())
-        self.append_log(f">>> Installing GameBanana mod: {mod.name} -> ps5://{host}:{port}/data/totk-ps5/mods\n")
+        st_root = self._current_storage_root()
+        _, rdata = storage_paths(st_root)
+        self.append_log(f">>> Installing GameBanana mod: {mod.name} -> ps5://{host}:{port}{rdata}/mods\n")
 
         cached = self.gb_detail_cache.get((mod.mod_id, mod.wip))
-        w = ModInstallWorker(mod, chosen_file, cached, out_root, host, port, is_es, self)
+        w = ModInstallWorker(mod, chosen_file, cached, out_root, host, port, is_es, st_root, self)
         w.progress.connect(self._on_mod_install_progress)
         w.done.connect(lambda staged, dirs, warns: self._on_mod_installed(mod.name, staged, dirs, warns))
         w.failed.connect(lambda err: self._on_mod_install_failed(mod.name, err))
@@ -2455,11 +2595,12 @@ class PS5TotkWindow(QMainWindow):
             return
         host = self.ed_ftp_host.text().strip()
         port = int(self.ed_ftp_port.text().strip() or "2121")
+        _, rdata = storage_paths(self._current_storage_root())
 
         def _work() -> list[str]:
             dep = PS5Deployer(host, port, timeout=10, log_fn=lambda _m: None)
             try:
-                return dep.list_dirs("/data/totk-ps5/mods")
+                return dep.list_dirs(f"{rdata}/mods")
             finally:
                 dep.close()
 
@@ -2483,12 +2624,13 @@ class PS5TotkWindow(QMainWindow):
             return
         host = self.ed_ftp_host.text().strip()
         port = int(self.ed_ftp_port.text().strip() or "2121")
+        _, rdata = storage_paths(self._current_storage_root())
 
         def _work() -> list[str]:
             dep = PS5Deployer(host, port, log_fn=lambda _m: None)
             try:
-                dep.rm_rf(f"/data/totk-ps5/mods/{mod_name}")
-                return dep.list_dirs("/data/totk-ps5/mods")
+                dep.rm_rf(f"{rdata}/mods/{mod_name}")
+                return dep.list_dirs(f"{rdata}/mods")
             finally:
                 dep.close()
 
@@ -2503,6 +2645,7 @@ class PS5TotkWindow(QMainWindow):
             return
         host = self.ed_ftp_host.text().strip()
         port = int(self.ed_ftp_port.text().strip() or "2121")
+        _, rdata = storage_paths(self._current_storage_root())
         out_mods = Path(self.ed_out.text().strip() or str(Path.home() / "TOTK-PS5-Out")) / "data_totk_ps5" / "mods"
         if not out_mods.is_dir():
             QMessageBox.information(self, "Mods", "No hay mods en la carpeta de salida todavía." if self.lang == "es" else "No staged mods directory found yet.")
@@ -2511,10 +2654,10 @@ class PS5TotkWindow(QMainWindow):
         def _work() -> list[str]:
             dep = PS5Deployer(host, port, log_fn=lambda _m: None)
             try:
-                dep.mkdir_p("/data/totk-ps5/mods")
-                dep.chmod_777("/data/totk-ps5/mods")
-                dep.upload_dir(out_mods, "/data/totk-ps5/mods")
-                return dep.list_dirs("/data/totk-ps5/mods")
+                dep.mkdir_p(f"{rdata}/mods")
+                dep.chmod_777(f"{rdata}/mods")
+                dep.upload_dir(out_mods, f"{rdata}/mods")
+                return dep.list_dirs(f"{rdata}/mods")
             finally:
                 dep.close()
 
@@ -2620,7 +2763,14 @@ class PS5TotkWindow(QMainWindow):
             for m in self.local_mods:
                 cmd += ["--mod", m]
         if deploy_ftp:
-            cmd += ["--deploy-ftp", self.ed_ftp_host.text().strip(), "--ftp-port", self.ed_ftp_port.text().strip() or "2121"]
+            cmd += [
+                "--deploy-ftp",
+                self.ed_ftp_host.text().strip(),
+                "--ftp-port",
+                self.ed_ftp_port.text().strip() or "2121",
+                "--storage",
+                self._current_storage_root(),
+            ]
             if self.chk_ftp_romfs.isChecked():
                 cmd.append("--deploy-romfs")
             if not self.chk_ftp_sh.isChecked():
@@ -2704,6 +2854,8 @@ class PS5TotkWindow(QMainWindow):
                 self.ed_ftp_host.text().strip(),
                 "--ftp-port",
                 self.ed_ftp_port.text().strip() or "2121",
+                "--storage",
+                self._current_storage_root(),
             ]
         return cmd
 

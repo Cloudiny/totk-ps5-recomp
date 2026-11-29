@@ -20,7 +20,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from .deploy import PS5_LAYOUT_TEXT, deploy_shaders_to_ps5, deploy_to_ps5
+from .deploy import PS5_LAYOUT_TEXT, SUPPORTED_STORAGE_ROOTS, deploy_shaders_to_ps5, deploy_to_ps5
 from .pipeline import (
     build_full_ps5_game,
     build_runtime_archive,
@@ -173,6 +173,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     # Direct PS5 FTP deployment options
     parser.add_argument("--deploy-ftp", default=None, help="PS5 IP address to upload built output via ftpsrv")
     parser.add_argument("--ftp-port", type=int, default=2121, help="PS5 ftpsrv port (default: 2121)")
+    parser.add_argument(
+        "--storage",
+        default="/data",
+        choices=SUPPORTED_STORAGE_ROOTS,
+        help="Target PS5 storage root: /data (Internal SSD), /mnt/ext1 (M.2 NVMe SSD), /mnt/ext0, or /mnt/usb0",
+    )
     parser.add_argument("--deploy-only", action="store_true", help="Skip building; upload existing --out to PS5")
     parser.add_argument(
         "--deploy-shaders-only",
@@ -230,9 +236,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.deploy_shaders_only:
             if not args.deploy_ftp:
                 parser.error("--deploy-shaders-only requires --deploy-ftp <PS5_IP>")
-            deploy_shaders_to_ps5(args.deploy_ftp, args.ftp_port, data_out, force=True)
+            deploy_shaders_to_ps5(args.deploy_ftp, args.ftp_port, data_out, storage_root=args.storage, force=True)
         elif args.deploy_ftp:
-            deploy_shaders_to_ps5(args.deploy_ftp, args.ftp_port, data_out, force=True)
+            deploy_shaders_to_ps5(args.deploy_ftp, args.ftp_port, data_out, storage_root=args.storage, force=True)
         return 0
 
     default_rt_lib = paths.project_root / "build" / "libtotkrt_ps5.a"
@@ -283,7 +289,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.deploy_ftp:
         if args.deploy_shaders_only:
-            deploy_shaders_to_ps5(args.deploy_ftp, args.ftp_port, data_out, force=True)
+            deploy_shaders_to_ps5(args.deploy_ftp, args.ftp_port, data_out, storage_root=args.storage, force=True)
             return 0
         if not exefs_dir or not romfs_dir:
             for cand in (
@@ -299,6 +305,7 @@ def main(argv: list[str] | None = None) -> int:
             host=args.deploy_ftp,
             port=args.ftp_port,
             out_root=out_root,
+            storage_root=args.storage,
             exefs_dir=exefs_dir.resolve() if exefs_dir and exefs_dir.is_dir() else None,
             romfs_bin=romfs_bin,
             upload_shaders=not args.skip_ftp_shaders,
