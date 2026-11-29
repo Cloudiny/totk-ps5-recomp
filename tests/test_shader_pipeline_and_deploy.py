@@ -601,3 +601,23 @@ def test_gui_mount_bookmarks_includes_mnt_and_last_dir(tmp_path: Path) -> None:
     assert usb_drv in bookmarks
     assert fake_mnt in bookmarks
     assert Path("/") in bookmarks
+
+
+def test_gui_window_instantiates_offscreen() -> None:
+    import os
+    import subprocess
+
+    env = dict(os.environ, QT_QPA_PLATFORM="offscreen")
+    code = (
+        "import sys; "
+        "from PyQt6.QtWidgets import QApplication; "
+        "from builder.gui import PS5TotkWindow; "
+        "app = QApplication([]); "
+        "w = PS5TotkWindow(); "
+        "assert hasattr(w, 'ed_art_dir'); "
+        "assert hasattr(w, 'ed_ftp_host'); "
+        "assert hasattr(w, '_open_file_dialog'); "
+        "w.close()"
+    )
+    res = subprocess.run([sys.executable, "-c", code], cwd=str(PROJECT_ROOT), env=env, capture_output=True, text=True)
+    assert res.returncode == 0, f"GUI failed to instantiate offscreen:\n{res.stdout}\n{res.stderr}"
