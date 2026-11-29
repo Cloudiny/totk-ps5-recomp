@@ -583,3 +583,21 @@ def test_stage_ps5_sce_sys_and_art_dir_override(tmp_path: Path) -> None:
 
     parsed = cli_mod.build_arg_parser().parse_args(["--art-dir", str(custom_art)])
     assert parsed.art_dir == custom_art
+
+
+def test_gui_mount_bookmarks_includes_mnt_and_last_dir(tmp_path: Path) -> None:
+    import builder.gui as gui_mod
+
+    fake_mnt = tmp_path / "mnt"
+    games_drv = fake_mnt / "Games"
+    usb_drv = fake_mnt / "USB"
+    last = games_drv / "Switch"
+    last.mkdir(parents=True)
+    usb_drv.mkdir(parents=True)
+
+    bookmarks = gui_mod._discover_mount_bookmarks(str(last), mount_roots=(fake_mnt,))
+    assert bookmarks[0] == last
+    assert games_drv in bookmarks
+    assert usb_drv in bookmarks
+    assert fake_mnt in bookmarks
+    assert Path("/") in bookmarks

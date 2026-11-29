@@ -10,7 +10,7 @@ import webbrowser
 from pathlib import Path
 from typing import Callable
 
-from PyQt6.QtCore import QEvent, QObject, QPointF, QRectF, QSize, Qt, QThread, QTimer, pyqtSignal
+from PyQt6.QtCore import QEvent, QObject, QPointF, QRectF, QSize, Qt, QThread, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPen, QPixmap, QTextCharFormat, QTextCursor
 from PyQt6.QtWidgets import (
     QApplication,
@@ -1453,6 +1453,51 @@ class EditorialModRow(QFrame):
 
 
 # ---- Main Application Window ----
+def _discover_mount_bookmarks(last_dir: str = "", mount_roots: tuple[Path, ...] | None = None) -> list[Path]:
+    """Return quick-access sidebar directories (last visited dir, Home, /mnt/*, /media/*, /run/media/*, /)."""
+    candidates: list[Path] = []
+    if last_dir:
+        lp = Path(last_dir)
+        if lp.is_file():
+            lp = lp.parent
+        if lp.is_dir():
+            candidates.append(lp)
+
+    home = Path.home()
+    if home.is_dir():
+        candidates.append(home)
+
+    roots = mount_roots if mount_roots is not None else (
+        Path("/mnt"),
+        Path("/media"),
+        Path("/media") / home.name,
+        Path("/run/media") / home.name,
+    )
+    for root in roots:
+        if not root.is_dir():
+            continue
+        try:
+            children = sorted(p for p in root.iterdir() if p.is_dir() and not p.name.startswith("."))
+        except OSError:
+            children = []
+        candidates.extend(children)
+        if root.name == "mnt":
+            candidates.append(root)
+
+    candidates.append(Path("/"))
+    seen: set[str] = set()
+    out: list[Path] = []
+    for p in candidates:
+        try:
+            key = str(p.resolve())
+        except OSError:
+            key = str(p)
+        if key not in seen:
+            seen.add(key)
+            out.append(p)
+    return out
+
+
 class PS5TotkWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
@@ -1738,10 +1783,12 @@ class PS5TotkWindow(QMainWindow):
         btn.setCursor(Qt.CursorShape.PointingHandCursor)
 
         def _pick() -> None:
-            if pick_dir:
-                p = QFileDialog.getExistingDirectory(self, self.tr_key(label_key), ed.text() or str(Path.home()))
-            else:
-                p, _ = QFileDialog.getOpenFileName(self, self.tr_key(label_key), ed.text() or str(Path.home()), filt or "All Files (*)")
+            p = self._open_file_dialog(
+                self.tr_key(label_key),
+                pick_dir=pick_dir,
+                start_text=ed.text().strip(),
+                filt=filt or "All Files (*)",
+            )
             if p:
                 ed.setText(p)
 
@@ -1750,6 +1797,57 @@ class PS5TotkWindow(QMainWindow):
         row.addWidget(btn)
         lay.addLayout(row)
         return box, ed
+
+    def _initial_browse_dir(self, current_text: str = "") -> str:
+        if current_text:
+            cp = Path(current_text)
+            if cp.is_dir():
+                return str(cp)
+            if cp.is_file() or cp.parent.is_dir():
+                return str(cp.parent)
+        last_dir = str(self.prefs.get("last_dir", "")).strip()
+        if last_dir and Path(last_dir).is_dir():
+            return last_dir
+        return str(Path.home())
+
+    def _remember_browse_dir(self, selected: str) -> None:
+        if not selected:
+            return
+        sp = Path(selected)
+        folder = sp if sp.is_dir() else sp.parent
+        if folder.is_dir():
+            self.prefs["last_dir"] = str(folder)
+            _save_prefs(self.prefs)
+
+    def _open_file_dialog(
+        self,
+        title: str,
+        *,
+        pick_dir: bool,
+        start_text: str = "",
+        filt: str = "All Files (*)",
+    ) -> str:
+        dlg = QFileDialog(self, title, self._initial_browse_dir(start_text))
+        if pick_dir:
+            dlg.setFileMode(QFileDialog.FileMode.Directory)
+            dlg.setOption(QFileDialog.Option.ShowDirsOnly, True)
+        else:
+            dlg.setFileMode(QFileDialog.FileMode.ExistingFile)
+            if filt:
+                dlg.setNameFilter(filt)
+        bookmarks = _discover_mount_bookmarks(str(self.prefs.get("last_dir", "")))
+        dlg.setSidebarUrls([QUrl.fromLocalFile(str(p)) for p in bookmarks])
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            files = dlg.selectedFiles()
+            if files:
+                self._remember_browse_dir(files[0])
+                return files[0]
+        return ""
+
+    def _pick_dir(self, ed: QLineEdit, title_key: str = "btn_art_dir") -> None:
+        p = self._open_file_dialog(self.tr_key(title_key), pick_dir=True, start_text=ed.text().strip())
+        if p:
+            ed.setText(p)
 
     # ================ PAGE 1: BUILD & SHADERS ================
     def _build_page_build(self) -> None:
@@ -2590,14 +2688,14 @@ class PS5TotkWindow(QMainWindow):
                 self.local_mods_host.addWidget(row)
 
     def _add_local_zip(self) -> None:
-        p, _ = QFileDialog.getOpenFileName(self, self.tr_key("btn_add_zip"), str(Path.home()), "ZIP Archives (*.zip)")
+        p = self._open_file_dialog(self.tr_key("btn_add_zip"), pick_dir=False, filt="ZIP Archives (*.zip)")
         if p and p not in self.local_mods:
             self.local_mods.append(p)
             self._update_installed_tab_label()
             self._rebuild_installed_lists()
 
     def _add_local_dir(self) -> None:
-        p = QFileDialog.getExistingDirectory(self, self.tr_key("btn_add_dir"), str(Path.home()))
+        p = self._open_file_dialog(self.tr_key("btn_add_dir"), pick_dir=True)
         if p and p not in self.local_mods:
             self.local_mods.append(p)
             self._update_installed_tab_label()
