@@ -119,11 +119,11 @@ I18N: dict[str, dict[str, str]] = {
         "c_opt_s": "Ajustes verificados para 1080p / 1440p a 120 Hz (FSR 3.1.5 opcional)",
         "chk_prompts": "Íconos PlayStation por defecto (△ ○ × □, ○=Confirmar)",
         "chk_shaders": "Pre-traducir Shaders PS5 RADV + mvprev",
-        "c_sh_t": "Shaders Completos (MacNativeGames)",
-        "c_sh_s": "Descarga las ~58k variantes reales de juego, reempaqueta shader-cache.pack y envíalo al PS5",
-        "btn_sh_dl": "⬇  Descargar && Reempaquetar",
-        "btn_sh_push": "🚀  Enviar Shaders a PS5",
-        "btn_sh_both": "⚡  Descargar + Enviar a PS5",
+        "c_sh_t": "Shaders MacNativeGames (Integrados)",
+        "c_sh_s": "Lista completa (~58k variantes + mvprev) ya incluida en el AppImage — se compila automáticamente al dar Build",
+        "btn_sh_dl": "↻  Actualizar lista online",
+        "btn_sh_push": "🚀  Solo enviar shaders a PS5",
+        "btn_sh_both": "↻  Actualizar lista + enviar shaders",
         "lbl_res": "Resolución",
         "lbl_hz": "Refresco (Hz)",
         "lbl_fg": "Frame Gen",
@@ -225,11 +225,11 @@ I18N: dict[str, dict[str, str]] = {
         "c_opt_s": "Verified defaults for 1080p / 1440p at 120 Hz (optional FSR 3.1.5)",
         "chk_prompts": "Default PlayStation prompts (△ ○ × □, ○=Confirm)",
         "chk_shaders": "Pre-translate PS5 RADV + mvprev shaders",
-        "c_sh_t": "Complete Shaders (MacNativeGames)",
-        "c_sh_s": "Download ~58k real gameplay variants, repack shader-cache.pack, and push to PS5",
-        "btn_sh_dl": "⬇  Download && Repack",
-        "btn_sh_push": "🚀  Send Shaders to PS5",
-        "btn_sh_both": "⚡  Download + Send to PS5",
+        "c_sh_t": "Built-in Shaders (MacNativeGames)",
+        "c_sh_s": "Complete ~58k gameplay variants + mvprev list is bundled inside the AppImage — compiled automatically during Build",
+        "btn_sh_dl": "↻  Refresh List Online",
+        "btn_sh_push": "🚀  Send Shaders Only to PS5",
+        "btn_sh_both": "↻  Refresh List + Send Shaders",
         "lbl_res": "Resolution",
         "lbl_hz": "Refresh (Hz)",
         "lbl_fg": "Frame Gen",
@@ -1945,37 +1945,22 @@ class PS5TotkWindow(QMainWindow):
         opt_lay.addLayout(p_grid)
         lay.addWidget(c_opt)
 
-        # Card 3: Complete Shader Cache (MacNativeGames download + repack + PS5 push)
+        # Card 3: Built-in MacNativeGames Shader Status (compiled natively during Build)
         c_sh, sh_lay = self._make_card("c_sh_t", "c_sh_s")
+        sh_row = QHBoxLayout()
+        sh_row.setSpacing(12)
         self.lbl_sh_status = QLabel("")
-        self.lbl_sh_status.setStyleSheet(f"font-size: 12px; color: {C_MUTED};")
+        self.lbl_sh_status.setStyleSheet(f"font-size: 12px; color: {C_ACCENT};")
         self.lbl_sh_status.setWordWrap(True)
-        sh_lay.addWidget(self.lbl_sh_status)
 
-        sh_btn_row = QHBoxLayout()
-        sh_btn_row.setSpacing(10)
         self.btn_sh_dl = self._bind_tr(QPushButton(), "btn_sh_dl")
-        self.btn_sh_dl.setMinimumHeight(38)
+        self.btn_sh_dl.setMinimumHeight(34)
         self.btn_sh_dl.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_sh_dl.clicked.connect(self._run_shaders_download)
 
-        self.btn_sh_push = self._bind_tr(QPushButton(), "btn_sh_push")
-        self.btn_sh_push.setObjectName("PrimaryGold")
-        self.btn_sh_push.setMinimumHeight(38)
-        self.btn_sh_push.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_sh_push.clicked.connect(self._run_shaders_push)
-
-        self.btn_sh_both = self._bind_tr(QPushButton(), "btn_sh_both")
-        self.btn_sh_both.setObjectName("PrimaryBlue")
-        self.btn_sh_both.setMinimumHeight(38)
-        self.btn_sh_both.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_sh_both.clicked.connect(self._run_shaders_both)
-
-        sh_btn_row.addWidget(self.btn_sh_dl)
-        sh_btn_row.addWidget(self.btn_sh_push)
-        sh_btn_row.addStretch(1)
-        sh_btn_row.addWidget(self.btn_sh_both)
-        sh_lay.addLayout(sh_btn_row)
+        sh_row.addWidget(self.lbl_sh_status, 1)
+        sh_row.addWidget(self.btn_sh_dl)
+        sh_lay.addLayout(sh_row)
         lay.addWidget(c_sh)
         lay.addStretch(1)
 
@@ -2274,6 +2259,28 @@ class PS5TotkWindow(QMainWindow):
         self.chk_ftp_romfs.setChecked(True)
         for c in (self.chk_ftp_sh, self.chk_ftp_ini, self.chk_ftp_romfs):
             f_lay.addWidget(c)
+
+        div_sh = QFrame()
+        div_sh.setFixedHeight(1)
+        div_sh.setStyleSheet("background-color: #1D293D;")
+        f_lay.addWidget(div_sh)
+
+        sh_ftp_row = QHBoxLayout()
+        sh_ftp_row.setSpacing(10)
+        self.btn_sh_push = self._bind_tr(QPushButton(), "btn_sh_push")
+        self.btn_sh_push.setMinimumHeight(36)
+        self.btn_sh_push.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_sh_push.clicked.connect(self._run_shaders_push)
+
+        self.btn_sh_both = self._bind_tr(QPushButton(), "btn_sh_both")
+        self.btn_sh_both.setMinimumHeight(36)
+        self.btn_sh_both.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_sh_both.clicked.connect(self._run_shaders_both)
+
+        sh_ftp_row.addWidget(self.btn_sh_push)
+        sh_ftp_row.addWidget(self.btn_sh_both)
+        sh_ftp_row.addStretch(1)
+        f_lay.addLayout(sh_ftp_row)
 
         lay.addWidget(c_ftp)
         lay.addStretch(1)
