@@ -148,13 +148,13 @@ def run_check(paths) -> int:
             print("[FAIL] missing ninja build tool", file=sys.stderr)
             return 1
         print(f"[check] ninja        : {ninja_path}")
-        for mod_name in ("cryptography", "capstone", "lz4", "zstandard", "numpy", "fontTools", "PIL"):
+        for mod_name in ("compression.zstd", "cryptography", "capstone", "lz4", "zstandard", "numpy", "fontTools", "PIL"):
             try:
                 importlib.import_module(mod_name)
             except Exception as exc:
                 print(f"[FAIL] missing bundled Python module '{mod_name}': {exc}", file=sys.stderr)
                 return 1
-        print("[check] py modules   : cryptography, capstone, lz4, zstandard, numpy, fontTools, PIL")
+        print("[check] py modules   : compression.zstd, cryptography, capstone, lz4, zstandard, numpy, fontTools, PIL")
     print("[ok] PS5 TOTK Builder kit self-check PASSED")
     return 0
 

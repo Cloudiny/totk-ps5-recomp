@@ -664,3 +664,19 @@ def test_extract_single_game_file_clears_stale_v0_manifest_when_source_changes(
     exefs, romfs = cli_mod.extract_single_game_file(fake_paths, new_xci, keys, work)
     assert exefs == v0_dir / "exefs"
     assert romfs == v0_dir / "romfs"
+
+
+def test_compat_compression_zstd_shim_roundtrip() -> None:
+    import io
+    import builder.compat_compression_zstd as cz
+
+    sample = b"TOTK PS5 compression.zstd shim test payload " * 64
+    comp = cz.compress(sample, level=5)
+    info = cz.get_frame_info(comp)
+    assert info.dictionary_id == 0
+    assert info.decompressed_size == len(sample)
+    assert cz.decompress(comp) == sample
+    with cz.ZstdFile(io.BytesIO(comp)) as zf:
+        assert zf.read() == sample
+    with pytest.raises(cz.ZstdError):
+        cz.decompress(b"not-a-valid-zstd-frame")
