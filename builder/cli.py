@@ -48,6 +48,25 @@ def extract_single_game_file(
     if not keys_file or not keys_file.is_file():
         raise FileNotFoundError("Switch prod.keys (--keys) is required to extract .xci/.nsp game files")
     work_dir.mkdir(parents=True, exist_ok=True)
+    # Invalidate stale v0 extraction cache if the user switched base .nsp/.xci files
+    # (upstream extract.py skips extract_exefs when v0/exefs matches, leaving extraction-manifest.json
+    # pointing at the old/damaged source file!).
+    v0_dir = work_dir / "extracted" / "v0"
+    v0_manifest = v0_dir / "extraction-manifest.json"
+    if v0_manifest.is_file():
+        try:
+            import json as _json
+
+            m = _json.loads(v0_manifest.read_text(encoding="utf-8"))
+            same_src = (
+                m.get("source") == str(game_file.resolve())
+                and m.get("source_size") == game_file.stat().st_size
+            )
+        except Exception:
+            same_src = False
+        if not same_src:
+            print(f"[ps5-totk] Base game source changed; clearing stale cache {v0_dir}...")
+            shutil.rmtree(v0_dir, ignore_errors=True)
     cmd = [
         str(paths.python_bin),
         str(extract_py),
