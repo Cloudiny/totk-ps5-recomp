@@ -268,6 +268,12 @@ def stage_appdir() -> Path:
         app_root / "python",
         ignore_fn=shutil.ignore_patterns("__pycache__", "*.pyc", "tests", "test", ".totk_pkgs_ready_*"),
     )
+    # Install PEP 784 compression.zstd compat package into bundled Python 3.13 site-packages
+    # so upstream TOTK scripts (make_romfs_patches.py, shader_census.py, ncz.py) run standalone.
+    compat_dir = app_root / "python" / "lib" / "python3.13" / "site-packages" / "compression"
+    compat_dir.mkdir(parents=True, exist_ok=True)
+    (compat_dir / "__init__.py").write_text("from . import zstd\n__all__ = ['zstd']\n", encoding="utf-8")
+    shutil.copy2(PROJECT_ROOT / "builder" / "compat_compression_zstd.py", compat_dir / "zstd.py")
 
     # 7. Desktop entry, icon, and AppRun
     icon_src = PROJECT_ROOT / "assets" / "sce_sys" / "icon0.png"
