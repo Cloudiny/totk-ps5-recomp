@@ -117,6 +117,7 @@ def run_check(paths) -> int:
             ("prep_mvprev", bundle / "linux-tools" / "prep_mvprev"),
             ("totk_xlate", bundle / "linux-tools" / "totk_xlate"),
             ("totk_xlate.id", bundle / "linux-tools" / "totk_xlate.id"),
+            ("shader list", paths.totk_tools_dir / "data" / "shader_list.tsv"),
         ):
             if not req.is_file():
                 print(f"[FAIL] missing bundled {label}: {req}", file=sys.stderr)

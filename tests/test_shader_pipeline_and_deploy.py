@@ -617,6 +617,7 @@ def test_gui_window_instantiates_offscreen() -> None:
         "assert hasattr(w, 'ed_art_dir'); "
         "assert hasattr(w, 'ed_ftp_host'); "
         "assert hasattr(w, '_open_file_dialog'); "
+        "assert list(w.nav_items.keys()) == ['build', 'layout', 'mods', 'ftp']; "
         "w.close()"
     )
     res = subprocess.run([sys.executable, "-c", code], cwd=str(PROJECT_ROOT), env=env, capture_output=True, text=True)

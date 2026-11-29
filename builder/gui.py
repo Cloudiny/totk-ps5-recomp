@@ -91,14 +91,14 @@ MONO_STACK = "'JetBrains Mono', 'DejaVu Sans Mono', 'Ubuntu Mono', monospace"
 I18N: dict[str, dict[str, str]] = {
     "es": {
         "win_title": f"PS5 TOTK Builder — Tears of the Kingdom ({TITLE_ID})",
-        "nav_build_t": "Compilar & Shaders",
-        "nav_build_s": "ExeFS, RomFS, -O3 Zen 2 y RADV",
-        "nav_mods_t": "Mods & GameBanana",
-        "nav_mods_s": "Buscador e inyección RomFS",
-        "nav_ftp_t": "Enviar a PS5",
-        "nav_ftp_s": "Despliegue seguro por FTP",
-        "nav_layout_t": "Layout & Arte PS5",
+        "nav_build_t": "1. Compilar & Shaders",
+        "nav_build_s": "ExeFS, RomFS y shaders MacNativeGames",
+        "nav_layout_t": "2. Layout & Arte PS5",
         "nav_layout_s": "Rutas y portada personalizada",
+        "nav_mods_t": "3. Mods & GameBanana",
+        "nav_mods_s": "Buscador e inyección RomFS",
+        "nav_ftp_t": "4. Enviar a PS5",
+        "nav_ftp_s": "Almacenamiento y despliegue FTP",
         "status_ready": "●  Listo para compilar",
         "status_sub": "PS5 RADV · -O3 Zen 2 · 120 Hz\n1080p / 1440p · 38 Trofeos",
         "p_build_eyebrow": "Compilación Nativa · PlayStation 5",
@@ -197,14 +197,14 @@ I18N: dict[str, dict[str, str]] = {
     },
     "en": {
         "win_title": f"PS5 TOTK Builder — Tears of the Kingdom ({TITLE_ID})",
-        "nav_build_t": "Build & Shaders",
-        "nav_build_s": "ExeFS, RomFS, -O3 Zen 2 & RADV",
-        "nav_mods_t": "Mods & GameBanana",
-        "nav_mods_s": "Browser & RomFS injector",
-        "nav_ftp_t": "Deploy to PS5",
-        "nav_ftp_s": "Safe FTP transfer",
-        "nav_layout_t": "PS5 Layout & Art",
+        "nav_build_t": "1. Build & Shaders",
+        "nav_build_s": "ExeFS, RomFS & MacNativeGames shaders",
+        "nav_layout_t": "2. PS5 Layout & Art",
         "nav_layout_s": "Paths & custom cover art",
+        "nav_mods_t": "3. Mods & GameBanana",
+        "nav_mods_s": "Browser & RomFS injector",
+        "nav_ftp_t": "4. Deploy to PS5",
+        "nav_ftp_s": "Storage picker & safe FTP deploy",
         "status_ready": "●  Ready to build",
         "status_sub": "PS5 RADV · -O3 Zen 2 · 120 Hz\n1080p / 1440p · 38 Trophies",
         "p_build_eyebrow": "Native Recompilation · PlayStation 5",
@@ -1591,13 +1591,13 @@ class PS5TotkWindow(QMainWindow):
         sep.setStyleSheet("background-color: #1D283A;")
         sb_lay.addWidget(sep)
 
-        # Navigation (△ ○ × □)
+        # Ordered step-by-step navigation: 1. Build & Shaders -> 2. Layout & Art -> 3. Mods -> 4. Deploy to PS5
         self.nav_items: dict[str, SidebarNavItem] = {}
         nav_specs = [
             ("build", "triangle", C_ACCENT, "nav_build_t", "nav_build_s"),
+            ("layout", "square", C_VIOLET, "nav_layout_t", "nav_layout_s"),
             ("mods", "circle", C_CORAL, "nav_mods_t", "nav_mods_s"),
             ("ftp", "cross", C_BLUE, "nav_ftp_t", "nav_ftp_s"),
-            ("layout", "square", C_VIOLET, "nav_layout_t", "nav_layout_s"),
         ]
         for key, shape, color, tk_k, sk_k in nav_specs:
             item = SidebarNavItem(shape, color, self.tr_key(tk_k), self.tr_key(sk_k))
