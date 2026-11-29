@@ -57,7 +57,9 @@ BUNDLED_PACKAGES = [
     "PyQt6==6.12.1",
     "Pillow>=10.4.0",
     "capstone==5.0.9",
+    "cryptography>=44.0.0",
     "lz4==4.4.5",
+    "ninja>=1.11.1",
     "zstandard==0.25.0",
     "numpy==2.5.4",
     "fonttools>=4.53.0",
@@ -84,7 +86,7 @@ def _prepare_standalone_python() -> Path:
     """Download & cache CPython 3.13 standalone with PyQt6 + all lifter wheels."""
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     env_dir = CACHE_DIR / "python313-env"
-    marker = env_dir / ".totk_pkgs_ready_v1"
+    marker = env_dir / ".totk_pkgs_ready_v2"
     if marker.is_file() and (env_dir / "bin" / "python3").is_file():
         return env_dir
 
@@ -247,7 +249,7 @@ def stage_appdir() -> Path:
     copy_clean_tree(
         standalone_py,
         app_root / "python",
-        ignore_fn=shutil.ignore_patterns("__pycache__", "*.pyc", "tests", "test", ".totk_pkgs_ready_v1"),
+        ignore_fn=shutil.ignore_patterns("__pycache__", "*.pyc", "tests", "test", ".totk_pkgs_ready_*"),
     )
 
     # 7. Desktop entry, icon, and AppRun

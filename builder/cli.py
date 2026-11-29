@@ -16,6 +16,9 @@ Examples:
 from __future__ import annotations
 
 import argparse
+import importlib
+import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -44,6 +47,7 @@ def extract_single_game_file(
         raise FileNotFoundError(f"Game file not found: {game_file}")
     if not keys_file or not keys_file.is_file():
         raise FileNotFoundError("Switch prod.keys (--keys) is required to extract .xci/.nsp game files")
+    work_dir.mkdir(parents=True, exist_ok=True)
     cmd = [
         str(paths.python_bin),
         str(extract_py),
@@ -56,6 +60,11 @@ def extract_single_game_file(
     ]
     if update_file and update_file.is_file():
         cmd += ["--update", str(update_file)]
+    else:
+        empty_cfg = work_dir / ".empty_extract.toml"
+        if not empty_cfg.is_file():
+            empty_cfg.write_text("", encoding="utf-8")
+        cmd += ["--config", str(empty_cfg)]
     hactool = paths.totk_tools_dir.parent / "toolchain" / "hactool" / "hactool"
     if hactool.is_file():
         cmd += ["--hactool", str(hactool)]
@@ -67,6 +76,25 @@ def extract_single_game_file(
         if (cand / "exefs" / "main").is_file() and (cand / "romfs" / "romfs.bin").is_file():
             return cand / "exefs", cand / "romfs"
     raise FileNotFoundError(f"Extraction finished but no valid exefs/romfs found under {ex_root}")
+
+
+def resolve_build_dirs(paths, out_arg: Path | None, work_arg: Path | None) -> tuple[Path, Path]:
+    """Return writable (out_root, work_dir); never place work_dir inside a read-only AppImage mount."""
+    in_appimage = (paths.project_root / "kit_bundle").is_dir() or not os.access(paths.project_root, os.W_OK)
+    if out_arg is not None:
+        out_root = out_arg.resolve()
+    elif in_appimage:
+        out_root = (Path.home() / "TOTK-PS5-Out").resolve()
+    else:
+        out_root = (paths.project_root / "out").resolve()
+
+    if work_arg is not None:
+        work_dir = work_arg.resolve()
+    elif in_appimage:
+        work_dir = (out_root / ".work").resolve()
+    else:
+        work_dir = (paths.project_root / "build" / "game_ps5").resolve()
+    return out_root, work_dir
 
 
 def run_check(paths) -> int:
@@ -94,6 +122,19 @@ def run_check(paths) -> int:
                 print(f"[FAIL] missing bundled {label}: {req}", file=sys.stderr)
                 return 1
             print(f"[check] {label:12s} : {req}")
+        bundled_ninja = paths.python_bin.parent / "ninja"
+        ninja_path = bundled_ninja if bundled_ninja.is_file() else (Path(shutil.which("ninja")) if shutil.which("ninja") else None)
+        if not ninja_path:
+            print("[FAIL] missing ninja build tool", file=sys.stderr)
+            return 1
+        print(f"[check] ninja        : {ninja_path}")
+        for mod_name in ("cryptography", "capstone", "lz4", "zstandard", "numpy", "fontTools", "PIL"):
+            try:
+                importlib.import_module(mod_name)
+            except Exception as exc:
+                print(f"[FAIL] missing bundled Python module '{mod_name}': {exc}", file=sys.stderr)
+                return 1
+        print("[check] py modules   : cryptography, capstone, lz4, zstandard, numpy, fontTools, PIL")
     print("[ok] PS5 TOTK Builder kit self-check PASSED")
     return 0
 
@@ -167,6 +208,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--lang", default="es-419", help="Default game language (default: es-419)")
     parser.add_argument("--work", type=Path, default=None, help="Working build directory")
     parser.add_argument("--out", type=Path, default=None, help="Output directory (receives PPSA99199/ & data_totk_ps5/)")
+    parser.add_argument(
+        "--art-dir",
+        type=Path,
+        default=None,
+        help="Optional custom PS5 sce_sys artwork folder (icon0.png, pic0.dds, pic1.dds, param.json)",
+    )
     parser.add_argument("--runtime-lib", type=Path, default=None, help="Prebuilt libtotkrt_ps5.a path")
     parser.add_argument("--jobs", type=int, default=8, help="Parallel compile jobs")
 
@@ -202,8 +249,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.check:
         return run_check(paths)
 
-    work_dir = (args.work or (paths.project_root / "build" / "game_ps5")).resolve()
-    out_root = (args.out or (paths.project_root / "out")).resolve()
+    out_root, work_dir = resolve_build_dirs(paths, args.out, args.work)
     data_out = out_root / "data_totk_ps5"
 
     # Standalone shader-list download / repack / shader-only FTP deploy flow
@@ -285,6 +331,7 @@ def main(argv: list[str] | None = None) -> int:
             ps5_hz=args.hz,
             frame_gen=args.frame_gen,
             fps_limit=args.fps_limit,
+            art_dir=args.art_dir.resolve() if args.art_dir else None,
         )
 
     if args.deploy_ftp:

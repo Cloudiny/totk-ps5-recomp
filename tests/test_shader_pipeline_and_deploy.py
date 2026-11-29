@@ -538,3 +538,48 @@ def test_ensure_xlate_tools_bypasses_dirty_mng_vendor_check(
     assert (out_dir / "totk_xlate").is_file()
     assert (out_dir / "totk_xlate.id").read_text(encoding="ascii").strip() == "abc123"
     assert (out_dir / "prep_mvprev").is_file()
+
+
+def test_appimage_work_dir_never_inside_readonly_bundle(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+    import builder.cli as cli_mod
+    import scripts.make_appimage as mk
+
+    app_root = tmp_path / "mounted_appimage"
+    (app_root / "kit_bundle").mkdir(parents=True)
+    fake_paths = SimpleNamespace(project_root=app_root)
+
+    chosen_out = tmp_path / "user_out"
+    out_root, work_dir = cli_mod.resolve_build_dirs(fake_paths, chosen_out, None)
+    assert out_root == chosen_out.resolve()
+    assert work_dir == (chosen_out / ".work").resolve()
+    assert not str(work_dir).startswith(str(app_root))
+
+    pkgs = " ".join(mk.BUNDLED_PACKAGES)
+    assert "cryptography" in pkgs
+    assert "ninja" in pkgs
+
+
+def test_stage_ps5_sce_sys_and_art_dir_override(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+    import builder.cli as cli_mod
+    from builder.pipeline import stage_ps5_sce_sys
+
+    default_art = tmp_path / "default_sce_sys"
+    default_art.mkdir()
+    (default_art / "icon0.png").write_bytes(b"DEFAULT_ICON")
+    (default_art / "pic0.dds").write_bytes(b"DEFAULT_PIC0")
+    (default_art / "param.json").write_text('{"titleId":"PPSA99199"}', encoding="utf-8")
+
+    custom_art = tmp_path / "my_art" / "sce_sys"
+    custom_art.mkdir(parents=True)
+    (custom_art / "icon0.png").write_bytes(b"CUSTOM_ICON")
+
+    out_sce = tmp_path / "out_sce_sys"
+    staged = stage_ps5_sce_sys(SimpleNamespace(assets_sce_sys=default_art), out_sce, art_dir=tmp_path / "my_art")
+    assert set(staged) == {"icon0.png", "pic0.dds", "param.json"}
+    assert (out_sce / "icon0.png").read_bytes() == b"CUSTOM_ICON"
+    assert (out_sce / "pic0.dds").read_bytes() == b"DEFAULT_PIC0"
+
+    parsed = cli_mod.build_arg_parser().parse_args(["--art-dir", str(custom_art)])
+    assert parsed.art_dir == custom_art

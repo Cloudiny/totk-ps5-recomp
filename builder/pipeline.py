@@ -829,6 +829,29 @@ def write_ps5_totk_ini(
     return ini_path
 
 
+def stage_ps5_sce_sys(paths: KitPaths, sce_sys_out: Path, art_dir: Path | None = None) -> list[str]:
+    """Copy default PS5 sce_sys metadata/artwork, overlaying any user-provided art_dir files."""
+    sce_sys_out.mkdir(parents=True, exist_ok=True)
+    staged: list[str] = []
+    override_root: Path | None = None
+    if art_dir is not None:
+        cand = Path(art_dir)
+        if (cand / "sce_sys").is_dir():
+            cand = cand / "sce_sys"
+        if cand.is_dir():
+            override_root = cand
+    for fname in ("icon0.png", "pic0.dds", "pic1.dds", "param.json"):
+        src: Path | None = None
+        if override_root is not None and (override_root / fname).is_file():
+            src = override_root / fname
+        elif (paths.assets_sce_sys / fname).is_file():
+            src = paths.assets_sce_sys / fname
+        if src is not None:
+            shutil.copy2(src, sce_sys_out / fname)
+            staged.append(fname)
+    return staged
+
+
 def build_full_ps5_game(
     paths: KitPaths,
     exefs_dir: Path,
@@ -850,6 +873,7 @@ def build_full_ps5_game(
     ps5_hz: int = 120,
     frame_gen: str = "fsr3",
     fps_limit: str | int = 60,
+    art_dir: Path | None = None,
 ) -> Path:
     t0 = time.time()
     work_dir.mkdir(parents=True, exist_ok=True)
@@ -986,9 +1010,11 @@ def build_full_ps5_game(
     ninja_path = work_dir / "build.ninja"
     ninja_path.write_text("\n".join(ninja_lines) + "\n", encoding="utf-8")
 
-    print(f"[ps5-totk] Compiling {len(compiled_objs)} PS5 objects with ninja -j {jobs}...")
+    bundled_ninja = paths.python_bin.parent / "ninja"
+    ninja_bin = str(bundled_ninja) if bundled_ninja.is_file() else (shutil.which("ninja") or "ninja")
+    print(f"[ps5-totk] Compiling {len(compiled_objs)} PS5 objects with {ninja_bin} -j {jobs}...")
     t_cc = time.time()
-    res = subprocess.run(["ninja", "-f", str(ninja_path), "-j", str(jobs)])
+    res = subprocess.run([ninja_bin, "-f", str(ninja_path), "-j", str(jobs)], cwd=str(work_dir))
     if res.returncode != 0:
         raise RuntimeError(f"ninja compile failed with exit code {res.returncode}")
     print(f"[ps5-totk] Compiled {len(compiled_objs)} objects in {time.time() - t_cc:.1f}s")
@@ -1125,16 +1151,12 @@ def build_full_ps5_game(
     insp = run_cmd([str(paths.native_tool), "self", "--inspect", "--file", str(eboot_bin)], "verify FSELF integrity")
     print(insp.stdout.strip())
 
-    # Step 6: Package sce_sys (custom TOTK cover + icon + param.json) & sce_module/libc.prx
+    # Step 6: Package sce_sys (PS5 cover + icon + param.json, with optional --art-dir override) & sce_module/libc.prx
     sce_mod_out = title_out / "sce_module"
     sce_sys_out = title_out / "sce_sys"
     sce_mod_out.mkdir(parents=True, exist_ok=True)
-    sce_sys_out.mkdir(parents=True, exist_ok=True)
     shutil.copy2(paths.kit / "title" / "sce_module" / "libc.prx", sce_mod_out / "libc.prx")
-    for fname in ("icon0.png", "pic0.dds", "pic1.dds", "param.json"):
-        src = paths.assets_sce_sys / fname
-        if src.is_file():
-            shutil.copy2(src, sce_sys_out / fname)
+    stage_ps5_sce_sys(paths, sce_sys_out, art_dir=art_dir)
 
     # Step 7: Stage /data/totk-ps5/ payload (exefs, romfs.bin, romfs-index.bin, PS prompts, shaders, mods, PS5 totk.ini)
     stage_game_payload(exefs_dir, romfs_dir, data_out)
