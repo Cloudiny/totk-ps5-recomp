@@ -121,7 +121,7 @@ I18N: dict[str, dict[str, str]] = {
         "chk_shaders": "Pre-traducir Shaders PS5 RADV + mvprev",
         "c_sh_t": "Shaders Completos (MacNativeGames)",
         "c_sh_s": "Descarga las ~58k variantes reales de juego, reempaqueta shader-cache.pack y envíalo al PS5",
-        "btn_sh_dl": "⬇  Descargar & Reempaquetar",
+        "btn_sh_dl": "⬇  Descargar && Reempaquetar",
         "btn_sh_push": "🚀  Enviar Shaders a PS5",
         "btn_sh_both": "⚡  Descargar + Enviar a PS5",
         "lbl_res": "Resolución",
@@ -174,6 +174,8 @@ I18N: dict[str, dict[str, str]] = {
         "c_art_s": "Descarga y convierte cualquier PNG/JPG a 512×512 para la PS5",
         "lbl_art_url": "URL de imagen (PNG / JPG)",
         "btn_art_dl": "Descargar icon0.png",
+        "lbl_art_dir": "Carpeta local de arte sce_sys (opcional: icon0.png, pic0.dds, pic1.dds)",
+        "btn_art_dir": "Elegir carpeta",
         "btn_check": "Verificar Kit",
         "btn_ftp_only": "Solo Subir FTP",
         "btn_build": "▶  Compilar TOTK PS5",
@@ -225,7 +227,7 @@ I18N: dict[str, dict[str, str]] = {
         "chk_shaders": "Pre-translate PS5 RADV + mvprev shaders",
         "c_sh_t": "Complete Shaders (MacNativeGames)",
         "c_sh_s": "Download ~58k real gameplay variants, repack shader-cache.pack, and push to PS5",
-        "btn_sh_dl": "⬇  Download & Repack",
+        "btn_sh_dl": "⬇  Download && Repack",
         "btn_sh_push": "🚀  Send Shaders to PS5",
         "btn_sh_both": "⚡  Download + Send to PS5",
         "lbl_res": "Resolution",
@@ -278,6 +280,8 @@ I18N: dict[str, dict[str, str]] = {
         "c_art_s": "Download and convert any PNG/JPG to 512×512 for PS5",
         "lbl_art_url": "Image URL (PNG / JPG)",
         "btn_art_dl": "Fetch icon0.png",
+        "lbl_art_dir": "Local sce_sys art folder (optional: icon0.png, pic0.dds, pic1.dds)",
+        "btn_art_dir": "Browse Folder",
         "btn_check": "Verify Kit",
         "btn_ftp_only": "FTP Upload Only",
         "btn_build": "▶  Build TOTK PS5",
@@ -2205,6 +2209,22 @@ class PS5TotkWindow(QMainWindow):
         row.addWidget(self.ed_art_url, 1)
         row.addWidget(b_art)
         a_lay.addLayout(row)
+
+        lbl_dir = self._bind_tr(QLabel(), "lbl_art_dir")
+        lbl_dir.setStyleSheet(f"color: {C_TEXT_DIM}; font-size: 12px; margin-top: 8px;")
+        a_lay.addWidget(lbl_dir)
+        row_dir = QHBoxLayout()
+        row_dir.setSpacing(12)
+        self.ed_art_dir = QLineEdit(str(self.prefs.get("art_dir", "")))
+        self.ed_art_dir.setMinimumHeight(38)
+        self.ed_art_dir.setPlaceholderText("/path/to/sce_sys")
+        b_art_dir = self._bind_tr(QPushButton(), "btn_art_dir")
+        b_art_dir.setMinimumHeight(38)
+        b_art_dir.setCursor(Qt.CursorShape.PointingHandCursor)
+        b_art_dir.clicked.connect(lambda: self._pick_dir(self.ed_art_dir))
+        row_dir.addWidget(self.ed_art_dir, 1)
+        row_dir.addWidget(b_art_dir)
+        a_lay.addLayout(row_dir)
         lay.addWidget(c_art)
 
         layout_txt = QPlainTextEdit(PS5_LAYOUT_TEXT)
@@ -2762,6 +2782,11 @@ class PS5TotkWindow(QMainWindow):
             ]
             for m in self.local_mods:
                 cmd += ["--mod", m]
+            art_dir = self.ed_art_dir.text().strip()
+            self.prefs["art_dir"] = art_dir
+            _save_prefs(self.prefs)
+            if art_dir:
+                cmd += ["--art-dir", art_dir]
         if deploy_ftp:
             cmd += [
                 "--deploy-ftp",
