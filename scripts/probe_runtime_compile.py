@@ -30,6 +30,15 @@ def ensure_generated_headers() -> None:
         import layout  # type: ignore
 
         mods = layout.layout(os.environ.get("TOTK_EXEFS", "./exefs"))
+        if not mods:
+            # Game-free bootstrap build (fresh clone with no ExeFS present):
+            # libtotkrt_ps5.a only reads MOD_MAIN_BASE (invariant FIRST_BASE = 0x7000000000);
+            # per-game sizes and module tables are generated fresh when building a game.
+            mods = [
+                ("main", layout.FIRST_BASE, 0x05000000),
+                ("subsdk0", layout.align_up(layout.FIRST_BASE + 0x05000000), 0x00400000),
+                ("sdk", layout.align_up(layout.FIRST_BASE + 0x05400000), 0x01000000),
+            ]
         layout.write(mods, str(GEN_DIR))
 
     patches_h = GEN_DIR / "patches.h"
@@ -62,6 +71,15 @@ def ensure_generated_headers() -> None:
         shutil.copy2(VMA_SRC, VMA_DIR / "vk_mem_alloc.h")
 
 
+SKIP_RT_FILES = {
+    "platform/linux.c",
+    "gfx_window_sdl.c",
+    "folder_pick_sdl.c",
+    "input_sdl.c",
+    "ui/menu_sdl.cpp",
+}
+
+
 def collect_sources() -> list[tuple[Path, str]]:
     """Return [(source_path, kind)] mirroring tools/build_game.py runtime_sources()."""
     pats = (
@@ -79,7 +97,8 @@ def collect_sources() -> list[tuple[Path, str]]:
     for pat, kind in pats:
         for p in sorted(TOTK_RT.glob(pat)):
             stem = p.stem
-            if stem.endswith("_win") or p.name in ("win32.c", "totk.rc"):
+            rel = p.relative_to(TOTK_RT).as_posix()
+            if stem.endswith("_win") or p.name in ("win32.c", "totk.rc") or rel in SKIP_RT_FILES:
                 continue
             out.append((p, kind))
     return out
@@ -815,7 +834,8 @@ def main() -> int:
     passed = [r for r in results if r["ok"]]
     failed = [r for r in results if not r["ok"]]
 
-    report_json = PROJECT_ROOT / "docs" / "compile_probe_ps5.json"
+    report_json = PROJECT_ROOT / "build" / "compile_probe_ps5.json"
+    report_json.parent.mkdir(parents=True, exist_ok=True)
     report_json.write_text(
         json.dumps(
             {
@@ -836,7 +856,7 @@ def main() -> int:
         for e in r["errors"]:
             print(f"     {e}")
 
-    return 0
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":
