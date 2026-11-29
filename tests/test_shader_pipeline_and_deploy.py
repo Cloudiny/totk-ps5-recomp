@@ -378,3 +378,45 @@ def test_deploy_to_ps5_fails_loudly_when_fresh_ps5_missing_exefs_or_romfs(
 
     with pytest.raises(RuntimeError, match="main.npdm"):
         deploy_mod.deploy_to_ps5("192.0.2.10", 2121, out_root, upload_romfs=False)
+
+
+def test_build_prep_mvprev_compiles_and_starts_from_source(tmp_path: Path) -> None:
+    from scripts.build_from_scratch import build_prep_mvprev
+
+    upstream = PROJECT_ROOT.parent / "totk-linux-native-recomp"
+    if not (upstream / "runtime" / "gfx_shader.c").is_file():
+        pytest.skip("totk-linux-native-recomp sibling checkout not present")
+    out_bin = build_prep_mvprev(upstream, tmp_path / "prep_mvprev")
+    assert out_bin.is_file()
+    assert out_bin.stat().st_size > 20_000
+
+
+def test_make_appimage_fails_loudly_when_xlate_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import scripts.make_appimage as mk
+
+    fake_root = tmp_path / "repo"
+    (fake_root / "build").mkdir(parents=True)
+    (fake_root / "build" / "libtotkrt_ps5.a").write_bytes(b"ARCHIVE")
+    (fake_root / "builder").mkdir()
+    (fake_root / "third_party" / "ps5-kit" / "tools").mkdir(parents=True)
+    (fake_root / "third_party" / "ps5-kit" / "kit" / "lib").mkdir(parents=True)
+    (fake_root / "third_party" / "ps5-kit" / "kit" / "link").mkdir(parents=True)
+    (fake_root / "third_party" / "ps5-kit" / "kit" / "sdk").mkdir(parents=True)
+    (fake_root / "third_party" / "ps5-kit" / "kit" / "obj").mkdir(parents=True)
+    (fake_root / "third_party" / "ps5-kit" / "kit" / "obj" / "app_crt.o").write_bytes(b"CRT")
+    (fake_root / "third_party" / "ps5-kit" / "kit" / "title" / "sce_module").mkdir(parents=True)
+    (fake_root / "third_party" / "ps5-kit" / "kit" / "title" / "sce_module" / "libc.prx").write_bytes(b"LIBC")
+    (fake_root / "third_party" / "ps5-kit" / "kit" / "kit.json").write_text("{}", encoding="utf-8")
+    (fake_root / "third_party" / "ps5_compat_inc").mkdir(parents=True)
+    (fake_root / "third_party" / "vma").mkdir(parents=True)
+    (fake_root / "third_party" / "vk_headers").mkdir(parents=True)
+    (fake_root / "assets" / "sce_sys").mkdir(parents=True)
+    (fake_root / "ps5").mkdir(parents=True)
+    (fake_root / "ps5" / "ps5-totk.ld").write_text("", encoding="utf-8")
+
+    monkeypatch.setattr(mk, "PROJECT_ROOT", fake_root)
+    monkeypatch.setattr(mk, "APPDIR", tmp_path / "AppDir")
+    with pytest.raises(FileNotFoundError, match="build_from_scratch.py"):
+        mk.stage_appdir()

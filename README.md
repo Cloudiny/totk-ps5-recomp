@@ -151,33 +151,29 @@ Inspect PS5 directory layout or verify toolchain:
 
 ## Building From Source / Compilar Desde Código Fuente
 
-Requires Linux x64, Python 3.12+, `clang`, `ninja`, `unsquashfs`, `appimagetool`, `.NET 10 SDK` (for `totk_xlate`), system dev headers (`vulkan-headers`, `opus`, `zstd`), an upstream checkout of `totk-linux-native-recomp` (set `TOTK_UPSTREAM_SRC` or place beside this repo at `../totk-linux-native-recomp`), and the PS5 RADV/SDK toolchain kit.
+Requires Linux x64, Python 3.12+, `git`, `cc`/`clang`, `make`, `ninja`, `unsquashfs`, `.NET 10 SDK` (for `totk_xlate`), and system dev headers (`vulkan-headers`, `opus`, `zstd`).
+
+### One-Command Fresh-Clone Build (Recommended)
 
 ```bash
-# 1. Bootstrap third-party headers (VMA v3.3.0 + Vulkan/Opus/Zstd headers) and PS5 RADV kit
-python3 scripts/setup_deps.py
-python3 scripts/extract_ps5_kit.py --appimage /path/to/PS5LongshotPlusBuilder.AppImage
+# Clones upstream (if missing), bootstraps VMA/headers + PS5 kit, compiles hactool +
+# totk_xlate + prep_mvprev + libtotkrt_ps5.a, downloads appimagetool if needed,
+# packages out/PS5TotkBuilder-v0.1.1-linux-x64.AppImage, and verifies --check:
+python3 scripts/build_from_scratch.py
 
-# 2. Build host shader pre-translator (with mvprev patch 0015) + prep_mvprev + hactool
-python3 "${TOTK_UPSTREAM_SRC:-../totk-linux-native-recomp}/tools/build_xlate.py" --out build/xlate_mvprev
-clang -O2 -I"${TOTK_UPSTREAM_SRC:-../totk-linux-native-recomp}/runtime" \
-  scripts/prep_mvprev_main.c \
-  "${TOTK_UPSTREAM_SRC:-../totk-linux-native-recomp}"/runtime/{gfx_shader.c,cfg.c,platform/linux.c,platform/common.c,sha256.c} \
-  -lpthread -ldl -lm -o build/xlate_mvprev/prep_mvprev
-python3 "${TOTK_UPSTREAM_SRC:-../totk-linux-native-recomp}/tools/build_hactool.py" --src build/hactool_src --out build/hactool
+# Or go straight from fresh git clone -> AppImage -> build game -> deploy to PS5:
+python3 scripts/build_from_scratch.py \
+  --game /path/to/totk_base.nsp \
+  --update /path/to/totk_v1.4.3_update.nsp \
+  --keys /path/to/prod.keys \
+  --deploy-ftp <PS5_IP>
+```
 
-# 3. Cross-compile PS5 runtime + archive libtotkrt_ps5.a
-python3 scripts/probe_runtime_compile.py
-python3 scripts/link_runtime_ps5.py
-python3 -m builder.cli --build-runtime-lib
+### Verification Suite
 
-# 4. Package 100% self-contained AppImage (downloads CPython 3.13 standalone + PyQt6 + wheels)
-python3 scripts/make_appimage.py
-# Output: out/PS5TotkBuilder-v0.1.0-linux-x64.AppImage
-
-# 5. Run verification tests & AppImage self-check
+```bash
 pytest -v tests/
-./out/PS5TotkBuilder-v0.1.0-linux-x64.AppImage --check
+env -i PATH=/usr/bin:/bin HOME=/tmp ./out/PS5TotkBuilder-v0.1.1-linux-x64.AppImage --check
 ```
 
 ---
