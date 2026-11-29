@@ -2309,7 +2309,7 @@ class PS5TotkWindow(QMainWindow):
         a_lay.addLayout(row)
 
         lbl_dir = self._bind_tr(QLabel(), "lbl_art_dir")
-        lbl_dir.setStyleSheet(f"color: {C_TEXT_DIM}; font-size: 12px; margin-top: 8px;")
+        lbl_dir.setStyleSheet(f"color: {C_MUTED}; font-size: 12px; margin-top: 8px;")
         a_lay.addWidget(lbl_dir)
         row_dir = QHBoxLayout()
         row_dir.setSpacing(12)
