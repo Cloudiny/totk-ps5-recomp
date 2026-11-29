@@ -81,6 +81,19 @@ def run_check(paths) -> int:
     print(f"[check] radv         : {paths.kit / 'lib' / 'libvulkan_radeon.ps5.a'}")
     print(f"[check] libavcodec   : {paths.kit / 'lib' / 'libavcodec.a'}")
     print(f"[check] sce_sys art  : {paths.assets_sce_sys}")
+    bundle = paths.project_root / "kit_bundle"
+    if bundle.is_dir():
+        for label, req in (
+            ("runtime lib", bundle / "libtotkrt_ps5.a"),
+            ("hactool", paths.totk_tools_dir.parent / "toolchain" / "hactool" / "hactool"),
+            ("prep_mvprev", bundle / "linux-tools" / "prep_mvprev"),
+            ("totk_xlate", bundle / "linux-tools" / "totk_xlate"),
+            ("totk_xlate.id", bundle / "linux-tools" / "totk_xlate.id"),
+        ):
+            if not req.is_file():
+                print(f"[FAIL] missing bundled {label}: {req}", file=sys.stderr)
+                return 1
+            print(f"[check] {label:12s} : {req}")
     print("[ok] PS5 TOTK Builder kit self-check PASSED")
     return 0
 

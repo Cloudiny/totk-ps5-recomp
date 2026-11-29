@@ -27,6 +27,26 @@ APPDIR = PROJECT_ROOT / "AppDir"
 OUT_APPIMAGE = PROJECT_ROOT / "out" / "PS5TotkBuilder-v0.1.1-linux-x64.AppImage"
 CACHE_DIR = PROJECT_ROOT / ".local" / "builder-downloads"
 APPIMAGETOOL = Path(shutil.which("appimagetool") or (Path.home() / ".local" / "bin" / "appimagetool"))
+APPIMAGETOOL_URL = (
+    "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
+)
+
+
+def _ensure_appimagetool() -> Path:
+    if APPIMAGETOOL.is_file():
+        return APPIMAGETOOL
+    cached = CACHE_DIR / "appimagetool-x86_64.AppImage"
+    if cached.is_file():
+        return cached
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    print(f"[dl] Downloading appimagetool -> {cached}")
+    req = urllib.request.Request(APPIMAGETOOL_URL, headers={"User-Agent": "totk-ps5-recomp/make_appimage"})
+    tmp = cached.with_suffix(".tmp")
+    with urllib.request.urlopen(req, timeout=120) as resp, tmp.open("wb") as out_f:
+        shutil.copyfileobj(resp, out_f, length=1024 * 1024)
+    os.replace(tmp, cached)
+    cached.chmod(cached.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    return cached
 
 PYTHON_STANDALONE_URL = (
     "https://github.com/astral-sh/python-build-standalone/releases/download/20261110/"
@@ -156,13 +176,17 @@ def stage_appdir() -> Path:
 
     # 4b. Host Linux shader pre-translation tools (100% game-free: prep_mvprev + totk_xlate with mvprev patch 0015)
     xlate_dir = PROJECT_ROOT / "build" / "xlate_mvprev"
-    if (xlate_dir / "prep_mvprev").is_file() and (xlate_dir / "totk_xlate").is_file():
-        lt_dst = bundle / "linux-tools"
-        lt_dst.mkdir(parents=True, exist_ok=True)
-        for bname in ("prep_mvprev", "totk_xlate", "totk_xlate.id"):
-            src_b = xlate_dir / bname
-            if src_b.is_file():
-                shutil.copy2(src_b, lt_dst / bname)
+    req_xlate = ("prep_mvprev", "totk_xlate", "totk_xlate.id")
+    missing_xlate = [b for b in req_xlate if not (xlate_dir / b).is_file()]
+    if missing_xlate:
+        raise FileNotFoundError(
+            f"Missing shader pre-translation tools in {xlate_dir}: {', '.join(missing_xlate)}. "
+            "Run `python3 scripts/build_from_scratch.py` to compile them before packaging."
+        )
+    lt_dst = bundle / "linux-tools"
+    lt_dst.mkdir(parents=True, exist_ok=True)
+    for bname in req_xlate:
+        shutil.copy2(xlate_dir / bname, lt_dst / bname)
 
     # 5. TOTK lifter (recomp/), minimal tools/ (+ vendor/macnativegames + hactool for .xci/.nsp), and runtime headers
     totk_dst = bundle / "totk-src"
@@ -199,10 +223,13 @@ def stage_appdir() -> Path:
             ignore_fn=shutil.ignore_patterns("__pycache__", "*.pyc"),
         )
     hactool_bin = PROJECT_ROOT / "build" / "hactool" / "hactool"
-    if hactool_bin.is_file():
-        ht_dst = totk_dst / "toolchain" / "hactool"
-        ht_dst.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(hactool_bin, ht_dst / "hactool")
+    if not hactool_bin.is_file():
+        raise FileNotFoundError(
+            f"Missing {hactool_bin} — run `python3 scripts/build_from_scratch.py` to compile hactool before packaging."
+        )
+    ht_dst = totk_dst / "toolchain" / "hactool"
+    ht_dst.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(hactool_bin, ht_dst / "hactool")
 
     rt_dst = totk_dst / "runtime"
     rt_dst.mkdir(parents=True)
@@ -264,15 +291,14 @@ def stage_appdir() -> Path:
 def build_appimage() -> Path:
     stage_appdir()
     OUT_APPIMAGE.parent.mkdir(parents=True, exist_ok=True)
-    if not APPIMAGETOOL.is_file():
-        raise FileNotFoundError(f"appimagetool not found at {APPIMAGETOOL}")
+    tool = _ensure_appimagetool()
 
     tmp_out = OUT_APPIMAGE.with_suffix(".AppImage.tmp")
     if tmp_out.exists():
         tmp_out.unlink()
     env = os.environ.copy()
     env["ARCH"] = "x86_64"
-    cmd = [str(APPIMAGETOOL), "--no-appstream", str(APPDIR), str(tmp_out)]
+    cmd = [str(tool), "--no-appstream", str(APPDIR), str(tmp_out)]
     print(f"[run] {' '.join(cmd)}")
     subprocess.run(cmd, env=env, check=True)
     os.replace(tmp_out, OUT_APPIMAGE)
