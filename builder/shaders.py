@@ -480,21 +480,22 @@ def update_and_repack_ps5_shaders(
         )
     elif romfs_dir and romfs_dir.is_dir() and prep_py.is_file():
         log(f"[shaders] Extracting shader inventory from RomFS ({romfs_dir}) with {tsv_path.name}...")
-        subprocess.run(
-            [
-                str(paths.python_bin),
-                str(prep_py),
-                str(stage_dir),
-                "--version",
-                ver_tag,
-                "--romfs",
-                str(romfs_dir),
-                "--list",
-                str(tsv_path),
-                "--no-run",
-            ],
-            check=True,
-        )
+        prep_cmd = [
+            str(paths.python_bin),
+            str(prep_py),
+            str(stage_dir),
+            "--version",
+            ver_tag,
+            "--romfs",
+            str(romfs_dir),
+            "--list",
+            str(tsv_path),
+            "--no-run",
+        ]
+        cand_exefs = romfs_dir.parent / "exefs"
+        if cand_exefs.is_dir():
+            prep_cmd += ["--exefs", str(cand_exefs)]
+        subprocess.run(prep_cmd, check=True)
         seed_stats = build_seed_answers_from_programs(
             stage_dir / "seed-programs.bin",
             tsv_path,

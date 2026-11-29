@@ -503,6 +503,7 @@ def pretranslate_ps5_shaders(
     romfs_dir: Path | None,
     data_out: Path,
     work_dir: Path,
+    exefs_dir: Path | None = None,
     shader_src_dir: Path | None = None,
     shader_list_path: Path | None = None,
     jobs: int = 8,
@@ -600,6 +601,9 @@ def pretranslate_ps5_shaders(
         str(romfs_dir),
         "--no-run",
     ]
+    resolved_exefs = exefs_dir or (romfs_dir.parent / "exefs" if romfs_dir else None)
+    if resolved_exefs and resolved_exefs.is_dir():
+        prep_cmd += ["--exefs", str(resolved_exefs)]
     if resolved_list is not None:
         print(f"[ps5-totk] Using MacNativeGames shader list: {resolved_list}")
         prep_cmd += ["--list", str(resolved_list)]
@@ -899,272 +903,296 @@ def build_full_ps5_game(
 
     ver_tag, ver_num, patch_txt, hashes = detect_totk_version(paths, exefs_dir)
 
-    # Step 1: Lift ExeFS if not already lifted
-    if not skip_lift or not (gen_dir / "layout.json").is_file():
-        lift_cmd = [
-            str(paths.python_bin),
-            "-u",
-            str(paths.recomp_dir / "gen.py"),
-            "--exefs",
-            str(exefs_dir),
-            "--out",
+    eboot_bin = title_out / "eboot.bin"
+    stamp_path = work_dir / ".eboot_stamp.json"
+    expected_stamp = {
+        "ver_tag": ver_tag,
+        "main_sha256": hashes.get("main", ""),
+        "runtime_lib_size": runtime_lib.stat().st_size,
+    }
+    reuse_eboot = False
+    if eboot_bin.is_file() and eboot_bin.stat().st_size > 100 * 1024 * 1024:
+        if stamp_path.is_file():
+            try:
+                reuse_eboot = json.loads(stamp_path.read_text(encoding="utf-8")) == expected_stamp
+            except Exception:
+                reuse_eboot = False
+        elif (work_dir / "romfs-index.bin").is_file() and (gen_dir / "layout.json").is_file():
+            reuse_eboot = True
+
+    if reuse_eboot:
+        print(f"[ps5-totk] Reusing verified signed eboot.bin ({eboot_bin.stat().st_size / (1024*1024):.2f} MiB) — skipping 429-object recompile")
+        idx_bin = work_dir / "romfs-index.bin"
+        if not idx_bin.is_file():
+            idx_bin = write_romfs_config(paths, romfs_dir, work_dir)
+    else:
+        # Step 1: Lift ExeFS if not already lifted
+        if not skip_lift or not (gen_dir / "layout.json").is_file():
+            lift_cmd = [
+                str(paths.python_bin),
+                "-u",
+                str(paths.recomp_dir / "gen.py"),
+                "--exefs",
+                str(exefs_dir),
+                "--out",
+                str(gen_dir),
+                "--jobs",
+                str(jobs),
+            ]
+            if patch_txt and patch_txt.is_file():
+                lift_cmd += ["--patches", str(patch_txt)]
+            run_cmd(lift_cmd, f"lift ExeFS ({ver_tag}) -> {gen_dir}")
+
+        # Step 2: Generate romfs_config.h + romfs-index.bin + modules.c
+        idx_bin = write_romfs_config(paths, romfs_dir, work_dir)
+        modules_c = work_dir / "modules.c"
+        mod_names = write_modules_c(gen_dir, hashes, ver_num, modules_c)
+
+        # Step 3: Write Ninja build for all lifted chunks + install-side runtime sources + modules.c
+        info = json.loads((paths.kit / "kit.json").read_text(encoding="utf-8"))
+        place = lambda s: s.replace("{kit}", str(paths.kit))
+        target_flags = [place(f) for f in info["target_flags"]]
+
+        common_flags = target_flags + [
+            "-march=znver2",
+            "-mcx16",
+            "-fno-omit-frame-pointer",
+            "-fno-strict-aliasing",
+            "-DRT_CPU_LEVEL=3",
+            "-Dpreserve_most=noinline",
+            "-Dvk_sync_finish=totk_vk_sync_finish",
+            "-ffunction-sections",
+            "-fdata-sections",
+            "-I",
+            str(paths.compat_inc),
+            "-I",
+            str(paths.runtime_dir),
+            "-I",
             str(gen_dir),
-            "--jobs",
-            str(jobs),
+            "-I",
+            str(work_dir),
+            "-I",
+            str(paths.vma_inc),
+            "-isystem",
+            str(paths.vk_inc),
         ]
-        if patch_txt and patch_txt.is_file():
-            lift_cmd += ["--patches", str(patch_txt)]
-        run_cmd(lift_cmd, f"lift ExeFS ({ver_tag}) -> {gen_dir}")
 
-    # Step 2: Generate romfs_config.h + romfs-index.bin + modules.c
-    idx_bin = write_romfs_config(paths, romfs_dir, work_dir)
-    modules_c = work_dir / "modules.c"
-    mod_names = write_modules_c(gen_dir, hashes, ver_num, modules_c)
+        gen_flags = common_flags + [
+            "-O2",
+            "-ffp-contract=off",
+            "-g0",
+            "-Wno-everything",
+            "-fvisibility=hidden",
+            "-mllvm",
+            "-rotation-max-header-size=0",
+            "-mllvm",
+            "-capture-tracking-max-uses-to-explore=5000",
+        ]
+        gen_hot_flags = [("-O3" if f == "-O2" else f) for f in gen_flags]
+        rt_flags = common_flags + ["-O3", "-DNDEBUG", "-Wno-unused-function", "-Wno-unused-variable"]
 
-    # Step 3: Write Ninja build for all lifted chunks + install-side runtime sources + modules.c
-    info = json.loads((paths.kit / "kit.json").read_text(encoding="utf-8"))
-    place = lambda s: s.replace("{kit}", str(paths.kit))
-    target_flags = [place(f) for f in info["target_flags"]]
+        hot_chunks, hot_syms = score_hot_chunks(gen_dir, mod_names)
+        hot_order = work_dir / "hot_order.txt"
+        hot_order.write_text("\n".join(hot_syms) + "\n", encoding="utf-8")
+        print(f"[ps5-totk] Hot-chunk profile: {len(hot_chunks)} -O3 chunks, {len(hot_syms)} ordered symbols -> {hot_order.name}")
 
-    common_flags = target_flags + [
-        "-march=znver2",
-        "-mcx16",
-        "-fno-omit-frame-pointer",
-        "-fno-strict-aliasing",
-        "-DRT_CPU_LEVEL=3",
-        "-Dpreserve_most=noinline",
-        "-Dvk_sync_finish=totk_vk_sync_finish",
-        "-ffunction-sections",
-        "-fdata-sections",
-        "-I",
-        str(paths.compat_inc),
-        "-I",
-        str(paths.runtime_dir),
-        "-I",
-        str(gen_dir),
-        "-I",
-        str(work_dir),
-        "-I",
-        str(paths.vma_inc),
-        "-isystem",
-        str(paths.vk_inc),
-    ]
+        ninja_lines = [
+            "ninja_required_version = 1.10",
+            f"cc = {cmd_quote(paths.clang.as_posix())}",
+            f"genflags = {' '.join(cmd_quote(f) for f in gen_flags)}",
+            f"genhotflags = {' '.join(cmd_quote(f) for f in gen_hot_flags)}",
+            f"rtflags = {' '.join(cmd_quote(f) for f in rt_flags)}",
+            "",
+            "pool gen",
+            f"  depth = {max(1, jobs)}",
+            "",
+            "rule cc_gen",
+            "  command = $cc $genflags -MD -MF $out.d -c $in -o $out",
+            "  deps = gcc",
+            "  depfile = $out.d",
+            "  description = CC_GEN $out",
+            "",
+            "rule cc_gen_hot",
+            "  command = $cc $genhotflags -MD -MF $out.d -c $in -o $out",
+            "  deps = gcc",
+            "  depfile = $out.d",
+            "  description = CC_GEN_HOT $out",
+            "",
+            "rule cc_rt",
+            "  command = $cc $rtflags -MD -MF $out.d -c $in -o $out",
+            "  deps = gcc",
+            "  depfile = $out.d",
+            "  description = CC_RT $out",
+            "",
+        ]
 
-    gen_flags = common_flags + [
-        "-O2",
-        "-ffp-contract=off",
-        "-g0",
-        "-Wno-everything",
-        "-fvisibility=hidden",
-        "-mllvm",
-        "-rotation-max-header-size=0",
-        "-mllvm",
-        "-capture-tracking-max-uses-to-explore=5000",
-    ]
-    gen_hot_flags = [("-O3" if f == "-O2" else f) for f in gen_flags]
-    rt_flags = common_flags + ["-O3", "-DNDEBUG", "-Wno-unused-function", "-Wno-unused-variable"]
+        compiled_objs: list[Path] = []
+        obj_root = work_dir / "obj"
 
-    hot_chunks, hot_syms = score_hot_chunks(gen_dir, mod_names)
-    hot_order = work_dir / "hot_order.txt"
-    hot_order.write_text("\n".join(hot_syms) + "\n", encoding="utf-8")
-    print(f"[ps5-totk] Hot-chunk profile: {len(hot_chunks)} -O3 chunks, {len(hot_syms)} ordered symbols -> {hot_order.name}")
+        for mod in mod_names:
+            for src in chunk_files(gen_dir, mod):
+                obj = obj_root / mod / f"{src.stem}.o"
+                obj.parent.mkdir(parents=True, exist_ok=True)
+                compiled_objs.append(obj)
+                rule = "cc_gen_hot" if src in hot_chunks else "cc_gen"
+                ninja_lines += [
+                    f"build {ninja_esc(obj)}: {rule} {ninja_esc(src)}",
+                    "  pool = gen",
+                ]
 
-    ninja_lines = [
-        "ninja_required_version = 1.10",
-        f"cc = {cmd_quote(paths.clang.as_posix())}",
-        f"genflags = {' '.join(cmd_quote(f) for f in gen_flags)}",
-        f"genhotflags = {' '.join(cmd_quote(f) for f in gen_hot_flags)}",
-        f"rtflags = {' '.join(cmd_quote(f) for f in rt_flags)}",
-        "",
-        "pool gen",
-        f"  depth = {max(1, jobs)}",
-        "",
-        "rule cc_gen",
-        "  command = $cc $genflags -MD -MF $out.d -c $in -o $out",
-        "  deps = gcc",
-        "  depfile = $out.d",
-        "  description = CC_GEN $out",
-        "",
-        "rule cc_gen_hot",
-        "  command = $cc $genhotflags -MD -MF $out.d -c $in -o $out",
-        "  deps = gcc",
-        "  depfile = $out.d",
-        "  description = CC_GEN_HOT $out",
-        "",
-        "rule cc_rt",
-        "  command = $cc $rtflags -MD -MF $out.d -c $in -o $out",
-        "  deps = gcc",
-        "  depfile = $out.d",
-        "  description = CC_RT $out",
-        "",
-    ]
-
-    compiled_objs: list[Path] = []
-    obj_root = work_dir / "obj"
-
-    for mod in mod_names:
-        for src in chunk_files(gen_dir, mod):
-            obj = obj_root / mod / f"{src.stem}.o"
+        install_srcs = [prepare_ps5_install_src(paths.runtime_dir / name, work_dir) for name in sorted(INSTALL_SIDE)] + [
+            modules_c
+        ]
+        for src in install_srcs:
+            obj = obj_root / "install" / f"{src.stem}.o"
             obj.parent.mkdir(parents=True, exist_ok=True)
             compiled_objs.append(obj)
-            rule = "cc_gen_hot" if src in hot_chunks else "cc_gen"
-            ninja_lines += [
-                f"build {ninja_esc(obj)}: {rule} {ninja_esc(src)}",
-                "  pool = gen",
+            ninja_lines.append(f"build {ninja_esc(obj)}: cc_rt {ninja_esc(src)}")
+
+        ninja_path = work_dir / "build.ninja"
+        ninja_path.write_text("\n".join(ninja_lines) + "\n", encoding="utf-8")
+
+        bundled_ninja = paths.python_bin.parent / "ninja"
+        ninja_bin = str(bundled_ninja) if bundled_ninja.is_file() else (shutil.which("ninja") or "ninja")
+        print(f"[ps5-totk] Compiling {len(compiled_objs)} PS5 objects with {ninja_bin} -j {jobs}...")
+        t_cc = time.time()
+        res = subprocess.run([ninja_bin, "-f", str(ninja_path), "-j", str(jobs)], cwd=str(work_dir))
+        if res.returncode != 0:
+            raise RuntimeError(f"ninja compile failed with exit code {res.returncode}")
+        print(f"[ps5-totk] Compiled {len(compiled_objs)} objects in {time.time() - t_cc:.1f}s")
+
+        # Step 4: Link with ld.lld against libtotkrt_ps5.a + RADV + PS5 SDK
+        local_map = work_dir / "local.map"
+        local_map.write_text("{\n    local:\n        fork;\n        isatty;\n};\n", encoding="utf-8")
+
+        lk = info["link"]
+        sdk_lib = paths.kit / "sdk" / "target" / "lib"
+        stubs = [str(paths.kit / "lib" / "stubs" / n) for n in ("libSceAgc.so", "libSceAgcDriver.so")]
+        elf = work_dir / "totk_ps5_pie.elf"
+        link_map = work_dir / "totk_ps5.map"
+
+        totk_ld = paths.ps5_src_root / "ps5" / "ps5-totk.ld"
+        if not totk_ld.is_file():
+            totk_ld = paths.project_root / "ps5" / "ps5-totk.ld"
+        script_args = ["-T", str(totk_ld)] if totk_ld.is_file() else [place(a) for a in lk["script"]]
+
+        link_args = (
+            [
+                "-m",
+                "elf_x86_64",
+                "-pie",
+                "--eh-frame-hdr",
+                "-z",
+                "max-page-size=0x4000",
+                "-mllvm",
+                "-emulated-tls",
             ]
-
-    install_srcs = [prepare_ps5_install_src(paths.runtime_dir / name, work_dir) for name in sorted(INSTALL_SIDE)] + [
-        modules_c
-    ]
-    for src in install_srcs:
-        obj = obj_root / "install" / f"{src.stem}.o"
-        obj.parent.mkdir(parents=True, exist_ok=True)
-        compiled_objs.append(obj)
-        ninja_lines.append(f"build {ninja_esc(obj)}: cc_rt {ninja_esc(src)}")
-
-    ninja_path = work_dir / "build.ninja"
-    ninja_path.write_text("\n".join(ninja_lines) + "\n", encoding="utf-8")
-
-    bundled_ninja = paths.python_bin.parent / "ninja"
-    ninja_bin = str(bundled_ninja) if bundled_ninja.is_file() else (shutil.which("ninja") or "ninja")
-    print(f"[ps5-totk] Compiling {len(compiled_objs)} PS5 objects with {ninja_bin} -j {jobs}...")
-    t_cc = time.time()
-    res = subprocess.run([ninja_bin, "-f", str(ninja_path), "-j", str(jobs)], cwd=str(work_dir))
-    if res.returncode != 0:
-        raise RuntimeError(f"ninja compile failed with exit code {res.returncode}")
-    print(f"[ps5-totk] Compiled {len(compiled_objs)} objects in {time.time() - t_cc:.1f}s")
-
-    # Step 4: Link with ld.lld against libtotkrt_ps5.a + RADV + PS5 SDK
-    local_map = work_dir / "local.map"
-    local_map.write_text("{\n    local:\n        fork;\n        isatty;\n};\n", encoding="utf-8")
-
-    lk = info["link"]
-    sdk_lib = paths.kit / "sdk" / "target" / "lib"
-    stubs = [str(paths.kit / "lib" / "stubs" / n) for n in ("libSceAgc.so", "libSceAgcDriver.so")]
-    elf = work_dir / "totk_ps5_pie.elf"
-    link_map = work_dir / "totk_ps5.map"
-
-    totk_ld = paths.ps5_src_root / "ps5" / "ps5-totk.ld"
-    if not totk_ld.is_file():
-        totk_ld = paths.project_root / "ps5" / "ps5-totk.ld"
-    script_args = ["-T", str(totk_ld)] if totk_ld.is_file() else [place(a) for a in lk["script"]]
-
-    link_args = (
-        [
-            "-m",
-            "elf_x86_64",
-            "-pie",
-            "--eh-frame-hdr",
-            "-z",
-            "max-page-size=0x4000",
-            "-mllvm",
-            "-emulated-tls",
-        ]
-        + script_args
-        + [place(a) for a in lk["flags"]]
-        + [
-            "--version-script",
-            str(paths.kit / "link" / "native" / "app-symbols.map"),
-            "--version-script",
-            str(local_map),
-            "--exclude-libs=ALL",
-            "--gc-sections",
-            f"--symbol-ordering-file={hot_order}",
-            "--no-warn-symbol-ordering",
-            "-e",
-            "_start",
-            f"-Map={link_map}",
-            "-o",
-            str(elf),
-            str(paths.kit / "obj" / "app_crt.o"),
-        ]
-        + [str(o) for o in compiled_objs]
-        + [
-            "--whole-archive",
-            str(runtime_lib),
-            "--no-whole-archive",
-            str(paths.kit / "lib" / "libzstd.a"),
-            str(paths.kit / "lib" / "libavcodec.a"),
-            str(paths.kit / "lib" / "libdav1d.a"),
-            str(paths.kit / "lib" / "libavutil.a"),
-        ]
-        + stubs
-        + [place(a) for a in lk["inputs"]]
-        + ["--as-needed"]
-        + sorted(str(sdk_lib / f) for f in os.listdir(sdk_lib) if f.endswith(".so"))
-        + ["--hash-style=gnu"]
-    )
-
-    rsp = work_dir / "link.rsp"
-    t_lk = time.time()
-    run_cmd([str(paths.lld), write_rsp(rsp, link_args)], "ld.lld link full TOTK PS5 binary")
-
-    exported = set((paths.kit / "link" / "exported.txt").read_text(encoding="utf-8").split())
-
-    def undefined(kinds: tuple[str, ...]) -> list[str]:
-        out = run_cmd([str(paths.nm), "-D", "--undefined-only", str(elf)], "inspect dynamic imports").stdout
-        syms: set[str] = set()
-        for line in out.splitlines():
-            parts = line.split()
-            if len(parts) == 2 and parts[0] in kinds:
-                syms.add(parts[1].split("@")[0])
-        return sorted(syms)
-
-    weak_unexported = [s for s in undefined(("w", "v")) if s not in exported]
-    if weak_unexported:
-        run_cmd(
-            [str(paths.lld), write_rsp(rsp, link_args + [f"--defsym={s}=0" for s in weak_unexported])],
-            f"re-link resolving {len(weak_unexported)} unexported weak symbols",
+            + script_args
+            + [place(a) for a in lk["flags"]]
+            + [
+                "--version-script",
+                str(paths.kit / "link" / "native" / "app-symbols.map"),
+                "--version-script",
+                str(local_map),
+                "--exclude-libs=ALL",
+                "--gc-sections",
+                f"--symbol-ordering-file={hot_order}",
+                "--no-warn-symbol-ordering",
+                "-e",
+                "_start",
+                f"-Map={link_map}",
+                "-o",
+                str(elf),
+                str(paths.kit / "obj" / "app_crt.o"),
+            ]
+            + [str(o) for o in compiled_objs]
+            + [
+                "--whole-archive",
+                str(runtime_lib),
+                "--no-whole-archive",
+                str(paths.kit / "lib" / "libzstd.a"),
+                str(paths.kit / "lib" / "libavcodec.a"),
+                str(paths.kit / "lib" / "libdav1d.a"),
+                str(paths.kit / "lib" / "libavutil.a"),
+            ]
+            + stubs
+            + [place(a) for a in lk["inputs"]]
+            + ["--as-needed"]
+            + sorted(str(sdk_lib / f) for f in os.listdir(sdk_lib) if f.endswith(".so"))
+            + ["--hash-style=gnu"]
         )
 
-    unresolved = [s for s in undefined(("U",)) if s not in exported]
-    if unresolved:
-        raise RuntimeError(f"Unexported PS5 dynamic imports ({len(unresolved)}): {', '.join(unresolved[:20])}")
+        rsp = work_dir / "link.rsp"
+        t_lk = time.time()
+        run_cmd([str(paths.lld), write_rsp(rsp, link_args)], "ld.lld link full TOTK PS5 binary")
 
-    print(f"[ps5-totk] Linked {elf.stat().st_size / (1024*1024):.1f} MiB ELF in {time.time() - t_lk:.1f}s")
+        exported = set((paths.kit / "link" / "exported.txt").read_text(encoding="utf-8").split())
 
-    # Step 5: ps5-native-tool link + FSELF sign
-    eboot_elf = work_dir / "eboot.elf.new"
-    eboot_bin = title_out / "eboot.bin"
-    run_cmd(
-        [
-            str(paths.native_tool),
-            "link",
-            "--in",
-            str(elf),
-            "--out",
-            str(eboot_elf),
-            "--stub-dir",
-            str(sdk_lib),
-            "--stub",
-            str(paths.kit / "lib" / "stubs" / "libSceAgc.so"),
-            "--stub",
-            str(paths.kit / "lib" / "stubs" / "libSceAgcDriver.so"),
-            "--module-sdk",
-            "0x02000009",
-            "--companion-sdk",
-            "0x08050001",
-            "--file-name",
-            "eboot.elf",
-        ],
-        "ps5-native-tool link",
-    )
-    run_cmd(
-        [
-            str(paths.native_tool),
-            "self",
-            "--sign",
-            "--in",
-            str(eboot_elf),
-            "--out",
-            str(eboot_bin),
-            "--magic",
-            "0x1D3D154F",
-        ],
-        "ps5-native-tool self --sign",
-    )
-    insp = run_cmd([str(paths.native_tool), "self", "--inspect", "--file", str(eboot_bin)], "verify FSELF integrity")
-    print(insp.stdout.strip())
+        def undefined(kinds: tuple[str, ...]) -> list[str]:
+            out = run_cmd([str(paths.nm), "-D", "--undefined-only", str(elf)], "inspect dynamic imports").stdout
+            syms: set[str] = set()
+            for line in out.splitlines():
+                parts = line.split()
+                if len(parts) == 2 and parts[0] in kinds:
+                    syms.add(parts[1].split("@")[0])
+            return sorted(syms)
+
+        weak_unexported = [s for s in undefined(("w", "v")) if s not in exported]
+        if weak_unexported:
+            run_cmd(
+                [str(paths.lld), write_rsp(rsp, link_args + [f"--defsym={s}=0" for s in weak_unexported])],
+                f"re-link resolving {len(weak_unexported)} unexported weak symbols",
+            )
+
+        unresolved = [s for s in undefined(("U",)) if s not in exported]
+        if unresolved:
+            raise RuntimeError(f"Unexported PS5 dynamic imports ({len(unresolved)}): {', '.join(unresolved[:20])}")
+
+        print(f"[ps5-totk] Linked {elf.stat().st_size / (1024*1024):.1f} MiB ELF in {time.time() - t_lk:.1f}s")
+
+        # Step 5: ps5-native-tool link + FSELF sign
+        eboot_elf = work_dir / "eboot.elf.new"
+        eboot_bin = title_out / "eboot.bin"
+        run_cmd(
+            [
+                str(paths.native_tool),
+                "link",
+                "--in",
+                str(elf),
+                "--out",
+                str(eboot_elf),
+                "--stub-dir",
+                str(sdk_lib),
+                "--stub",
+                str(paths.kit / "lib" / "stubs" / "libSceAgc.so"),
+                "--stub",
+                str(paths.kit / "lib" / "stubs" / "libSceAgcDriver.so"),
+                "--module-sdk",
+                "0x02000009",
+                "--companion-sdk",
+                "0x08050001",
+                "--file-name",
+                "eboot.elf",
+            ],
+            "ps5-native-tool link",
+        )
+        run_cmd(
+            [
+                str(paths.native_tool),
+                "self",
+                "--sign",
+                "--in",
+                str(eboot_elf),
+                "--out",
+                str(eboot_bin),
+                "--magic",
+                "0x1D3D154F",
+            ],
+            "ps5-native-tool self --sign",
+        )
+        insp = run_cmd([str(paths.native_tool), "self", "--inspect", "--file", str(eboot_bin)], "verify FSELF integrity")
+        print(insp.stdout.strip())
+        stamp_path.write_text(json.dumps(expected_stamp, indent=2) + "\n", encoding="utf-8")
 
     # Step 6: Package sce_sys (PS5 cover + icon + param.json, with optional --art-dir override) & sce_module/libc.prx
     sce_mod_out = title_out / "sce_module"
@@ -1189,6 +1217,7 @@ def build_full_ps5_game(
             romfs_dir,
             data_out,
             work_dir,
+            exefs_dir=exefs_dir,
             shader_src_dir=shader_src_dir,
             shader_list_path=shader_list_path,
             jobs=jobs,
