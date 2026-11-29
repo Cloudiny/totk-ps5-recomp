@@ -622,3 +622,45 @@ def test_gui_window_instantiates_offscreen() -> None:
     )
     res = subprocess.run([sys.executable, "-c", code], cwd=str(PROJECT_ROOT), env=env, capture_output=True, text=True)
     assert res.returncode == 0, f"GUI failed to instantiate offscreen:\n{res.stdout}\n{res.stderr}"
+
+
+def test_extract_single_game_file_clears_stale_v0_manifest_when_source_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+    from types import SimpleNamespace
+    import builder.cli as cli_mod
+
+    tools_dir = tmp_path / "tools"
+    tools_dir.mkdir()
+    (tools_dir / "extract.py").write_text("# stub\n", encoding="utf-8")
+
+    old_nsp = tmp_path / "damaged.nsp"
+    new_xci = tmp_path / "clean.xci"
+    keys = tmp_path / "prod.keys"
+    old_nsp.write_bytes(b"OLD")
+    new_xci.write_bytes(b"NEW_CLEAN_XCI")
+    keys.write_text("k=1\n", encoding="utf-8")
+
+    work = tmp_path / "work"
+    v0_dir = work / "extracted" / "v0"
+    (v0_dir / "exefs").mkdir(parents=True)
+    (v0_dir / "extraction-manifest.json").write_text(
+        json.dumps({"source": str(old_nsp.resolve()), "source_size": old_nsp.stat().st_size}),
+        encoding="utf-8",
+    )
+
+    def fake_run(cmd, check=True):
+        # By the time extract.py runs, stale v0_dir MUST already be wiped
+        assert not (v0_dir / "extraction-manifest.json").exists()
+        (v0_dir / "exefs").mkdir(parents=True, exist_ok=True)
+        (v0_dir / "romfs").mkdir(parents=True, exist_ok=True)
+        (v0_dir / "exefs" / "main").write_bytes(b"MAIN")
+        (v0_dir / "romfs" / "romfs.bin").write_bytes(b"ROMFS")
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(cli_mod.subprocess, "run", fake_run)
+    fake_paths = SimpleNamespace(python_bin=Path(sys.executable), totk_tools_dir=tools_dir)
+    exefs, romfs = cli_mod.extract_single_game_file(fake_paths, new_xci, keys, work)
+    assert exefs == v0_dir / "exefs"
+    assert romfs == v0_dir / "romfs"
