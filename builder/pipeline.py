@@ -580,7 +580,7 @@ def pretranslate_ps5_shaders(
             if not dst_b.exists():
                 shutil.copy2(src_b, dst_b)
 
-    from .shaders import download_shader_list, resolve_shader_list
+    from .shaders import build_seed_answers_from_programs, download_shader_list, resolve_shader_list
 
     resolved_list = resolve_shader_list(paths, explicit_list=shader_list_path)
     if resolved_list is None:
@@ -605,9 +605,24 @@ def pretranslate_ps5_shaders(
         prep_cmd += ["--list", str(resolved_list)]
     run_cmd(prep_cmd, "prepare_shaders.py (--no-run)")
 
-    # Augment seed-answers.bin with mvprev=1 copies of all VS records for zero-shimmer FSR 3 Frame Gen
+    # Build complete MacNativeGames seed-answers.bin (~58k real gameplay variants + mvprev=1 VS copies)
+    # natively during regular builds so users never need a separate "Download & Repack" pass.
+    seed_prog_path = stage_dir / "seed-programs.bin"
     ans_path = stage_dir / "seed-answers.bin"
-    if prep_mvprev and ans_path.is_file():
+    if prep_mvprev and resolved_list is not None and seed_prog_path.is_file():
+        seed_stats = build_seed_answers_from_programs(
+            seed_prog_path,
+            resolved_list,
+            ans_path,
+            add_mvprev=True,
+        )
+        print(
+            f"[ps5-totk] Built complete MacNativeGames seed-answers.bin: "
+            f"{seed_stats['total_records']:,} variants "
+            f"(tex={seed_stats['non_default_tex']:,}, attr={seed_stats['non_default_attr']:,}, "
+            f"fout={seed_stats['non_default_fout']:,}, mvprev={seed_stats['mvprev_vs']:,})"
+        )
+    elif prep_mvprev and ans_path.is_file():
         import struct
 
         raw = bytearray(ans_path.read_bytes())

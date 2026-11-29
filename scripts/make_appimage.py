@@ -218,6 +218,23 @@ def stage_appdir() -> Path:
             shutil.copy2(src_t, tools_dst / tname)
     if (TOTK_SRC / "tools" / "data").is_dir():
         copy_clean_tree(TOTK_SRC / "tools" / "data", tools_dst / "data")
+    else:
+        (tools_dst / "data").mkdir(parents=True, exist_ok=True)
+    # Guarantee MacNativeGames complete shader_list.tsv (~32.8 MiB -> ~4 MiB compressed in SquashFS)
+    # is natively bundled inside the AppImage so normal builds pre-translate all ~58k variants offline.
+    bundled_tsv = tools_dst / "data" / "shader_list.tsv"
+    if not (bundled_tsv.is_file() and bundled_tsv.stat().st_size > 1_000_000):
+        sys.path.insert(0, str(PROJECT_ROOT))
+        from builder.shaders import default_shader_list_cache_path, download_shader_list
+
+        cached_tsv = default_shader_list_cache_path()
+        if cached_tsv.is_file() and cached_tsv.stat().st_size > 1_000_000:
+            shutil.copy2(cached_tsv, bundled_tsv)
+        else:
+            dl_tsv, _ = download_shader_list()
+            shutil.copy2(dl_tsv, bundled_tsv)
+    if not (bundled_tsv.is_file() and bundled_tsv.stat().st_size > 1_000_000):
+        raise FileNotFoundError(f"Missing complete MacNativeGames shader_list.tsv at {bundled_tsv}")
     if (TOTK_SRC / "tools" / "vendor" / "macnativegames").is_dir():
         copy_clean_tree(
             TOTK_SRC / "tools" / "vendor" / "macnativegames",
