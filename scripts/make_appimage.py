@@ -290,6 +290,7 @@ def stage_appdir() -> Path:
 
 def build_appimage() -> Path:
     stage_appdir()
+    subprocess.run(["chmod", "-R", "a+rX", str(APPDIR)], check=True)
     OUT_APPIMAGE.parent.mkdir(parents=True, exist_ok=True)
     tool = _ensure_appimagetool()
 

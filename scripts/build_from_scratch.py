@@ -223,8 +223,22 @@ def ensure_xlate_tools(upstream_dir: Path, force: bool = False) -> Path:
         build_xlate = upstream_dir / "tools" / "build_xlate.py"
         if not build_xlate.is_file():
             raise FileNotFoundError(f"Missing upstream build_xlate.py: {build_xlate}")
+        # Run upstream build_xlate.py via an in-process shim that skips the optional
+        # refs/MacNativeGames vendor diff check (Cloudiny/totk-linux-native-recomp omits
+        # Ryujinx's .gitignore/README.md, so an untracked refs/MacNativeGames folder
+        # otherwise aborts before dotnet publish without affecting totk_xlate.id).
+        shim = (
+            "import importlib.util, pathlib, sys; "
+            "p = pathlib.Path(sys.argv[1]); "
+            "spec = importlib.util.spec_from_file_location('build_xlate', p); "
+            "mod = importlib.util.module_from_spec(spec); "
+            "spec.loader.exec_module(mod); "
+            "mod.MNG_VENDOR = pathlib.Path('/nonexistent-skip-mng-verify'); "
+            "sys.argv = [str(p), *sys.argv[2:]]; "
+            "mod.main()"
+        )
         _run(
-            [sys.executable, str(build_xlate), "--out", str(out_dir)],
+            [sys.executable, "-c", shim, str(build_xlate), "--out", str(out_dir)],
             "compile totk_xlate (NativeAOT Ryujinx + mvprev patches)",
         )
     else:

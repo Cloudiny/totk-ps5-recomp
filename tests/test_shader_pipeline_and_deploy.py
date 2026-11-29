@@ -481,3 +481,60 @@ def test_deploy_to_ps5_m2_storage_writes_marker_and_rewrites_ini(
     assert "/mnt/ext1/totk-ps5/exefs/main.npdm" in uploaded_contents
     assert "/mnt/ext1/totk-ps5/romfs/romfs.bin" in uploaded_contents
     assert all(not p.startswith("/data/") for p in uploaded_contents)
+
+
+def test_probe_generated_headers_fallback_without_exefs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import scripts.probe_runtime_compile as prc
+
+    gen_dir = tmp_path / "gen"
+    monkeypatch.setattr(prc, "GEN_DIR", gen_dir)
+    monkeypatch.setattr(prc, "VMA_DIR", tmp_path / "vma")
+    monkeypatch.setenv("TOTK_EXEFS", str(tmp_path / "nonexistent_exefs"))
+
+    prc.ensure_generated_headers()
+
+    layout_h = (gen_dir / "layout.h").read_text(encoding="utf-8")
+    assert "#define MOD_MAIN_BASE 0x7000000000ull" in layout_h
+    assert "#define MOD_SUBSDK0_BASE " in layout_h
+    assert "#define MOD_SDK_BASE " in layout_h
+    assert "#define MOD_COUNT 3" in layout_h
+
+
+def test_ensure_xlate_tools_bypasses_dirty_mng_vendor_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import scripts.build_from_scratch as bfs
+
+    upstream = tmp_path / "upstream"
+    (upstream / "tools").mkdir(parents=True)
+    mng_vendor = upstream / "refs" / "MacNativeGames" / "vendor" / "ryujinx"
+    mng_vendor.mkdir(parents=True)
+
+    # Simulate upstream tools/build_xlate.py that aborts if MNG_VENDOR.is_dir() is True
+    (upstream / "tools" / "build_xlate.py").write_text(
+        "import argparse, sys\n"
+        "from pathlib import Path\n"
+        f"MNG_VENDOR = Path({str(mng_vendor)!r})\n"
+        "def main():\n"
+        "    ap = argparse.ArgumentParser()\n"
+        "    ap.add_argument('--out', type=Path, required=True)\n"
+        "    a = ap.parse_args()\n"
+        "    if MNG_VENDOR.is_dir():\n"
+        "        sys.exit('tools/vendor/ryujinx differs from MNG in 2 files')\n"
+        "    a.out.mkdir(parents=True, exist_ok=True)\n"
+        "    (a.out / 'totk_xlate').write_bytes(b'ELF')\n"
+        "    (a.out / 'totk_xlate.id').write_text('abc123\\n', encoding='ascii')\n"
+        "if __name__ == '__main__':\n"
+        "    main()\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(bfs, "PROJECT_ROOT", tmp_path / "proj")
+    monkeypatch.setattr(bfs, "build_prep_mvprev", lambda u, out: (out.write_bytes(b"PREP"), out)[1])
+
+    out_dir = bfs.ensure_xlate_tools(upstream, force=True)
+    assert (out_dir / "totk_xlate").is_file()
+    assert (out_dir / "totk_xlate.id").read_text(encoding="ascii").strip() == "abc123"
+    assert (out_dir / "prep_mvprev").is_file()
