@@ -5,9 +5,7 @@ Supports:
   1. Building the reusable game-free PS5 runtime archive (`libtotkrt_ps5.a`).
   2. Building a full PS5 TOTK title (`PPSA99199/eboot.bin` + `sce_sys/` + `sce_module/`
      + `/data/totk-ps5/` data bundle with `romfs-index.bin`, `totk.ini`, and
-     pre-translated shader cache) from either:
-       - A single TOTK game file (`.xci` / `.nsp` / `.totk` + `prod.keys`), OR
-       - An already extracted `--exefs` + `--romfs` directory.
+     pre-translated shader cache) from user-supplied decrypted `--exefs` + `--romfs` directories.
 """
 
 from __future__ import annotations

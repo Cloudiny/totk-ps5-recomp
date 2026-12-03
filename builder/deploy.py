@@ -500,7 +500,7 @@ def deploy_to_ps5(
         if missing_remote:
             raise RuntimeError(
                 "PS5 deploy is INCOMPLETE — the console is missing required game files "
-                f"({', '.join(missing_remote)}). Provide --game/--exefs + --romfs (or run a full build) "
+                f"({', '.join(missing_remote)}). Provide --exefs + --romfs (or run a full build) "
                 f"so ExeFS and romfs.bin are uploaded to {remote_data}/."
             )
 

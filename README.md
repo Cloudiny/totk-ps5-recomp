@@ -9,7 +9,7 @@
 > **Port nativo para PlayStation 5 de *The Legend of Zelda: Tears of the Kingdom* (v1.4.3)** con recompilación estática AArch64 → x86\_64 (`-O2`/`-O3` Zen 2 en funciones críticas), despacho Vulkan cacheado sobre `VK_KHR_display` en Mesa RADV, AMD FSR 3.1.5 Frame Generation (`mvprev`), DualSense nativo con giroscopio/acelerómetro e íconos PlayStation (compatibles con mods de `Mals/`), pre-traducción completa de shaders `MacNativeGames`, 38 Trofeos PS5 nativos, partidas aisladas por usuario de PS5 y un AppImage Linux 100% autocontenido bilingüe (**ES / EN**) con interfaz editorial PyQt6 y buscador filtrado de mods **GameBanana**.
 
 > [!IMPORTANT]
-> **Legal Notice / Aviso Legal:** This repository and its release AppImage contain **ZERO Nintendo game data, ROMs, ExeFS/RomFS assets, shaders, or encryption keys**. You must supply your own legally dumped copy of *Tears of the Kingdom* (v1.4.3 `.xci`/`.nsp` + `prod.keys`, or extracted `exefs/` + `romfs/`).
+> **Legal Notice / Aviso Legal:** This repository and its release AppImage contain **ZERO Nintendo game data, ROMs, ExeFS/RomFS assets, shaders, or decryption tools**. You must supply your own legally dumped, already-decrypted `exefs/` and `romfs/` folders for *Tears of the Kingdom* (v1.4.3).
 
 ---
 
@@ -33,7 +33,7 @@
   - Triggers native **PS5 OS notifications** (`sceKernelSendNotificationRequest`), a top-right **ImGui trophy toast banner**, a dedicated **`Trofeos` tab** inside `Touchpad + Options`, and per-user persistence in `<TOTK_PROFILE_DIR>/trophies.json`.
 - **Native 1080p VP9 Cutscenes with Linear 1440p Scaling:** Multi-threaded slice decoding via static `libavcodec.a` + `libdav1d.a` + `libavutil.a` (`EAGAIN`/`EOF` resilient), paired with forced linear NV12 plane sampling (`vk_sampler_movie_linear_locked`) and `dynamic_res = 0` so pre-rendered `.webm` and real-time cutscenes stay crisp at `2560×1440`.
 - **100% Self-Contained Bilingual (ES / EN) PyQt6 Linux AppImage:**
-  - **Zero host dependencies** — bundles standalone **CPython 3.13**, **PyQt6**, **Pillow**, `capstone`, `lz4`, `zstandard`, `numpy`, `fontTools`, `clang`, `ld.lld`, `llvm-nm`, `ps5-native-tool`, Mesa RADV PS5, PS5 SDK, `libtotkrt_ps5.a`, `hactool` + `extract.py`, `recomp/gen.py`, `make_romfs_patches.py`, and game-free `prep_mvprev` + `totk_xlate` (with patch `0015-motion-previous-position`).
+  - **Zero host dependencies** — bundles standalone **CPython 3.13**, **PyQt6**, **Pillow**, `capstone`, `lz4`, `zstandard`, `numpy`, `fontTools`, `clang`, `ld.lld`, `llvm-nm`, `ps5-native-tool`, Mesa RADV PS5, PS5 SDK, `libtotkrt_ps5.a`, `recomp/gen.py`, `make_romfs_patches.py`, and game-free `prep_mvprev` + `totk_xlate` (with patch `0015-motion-previous-position`).
   - **Editorial TOTK UI + Startup PS5 FTP Connect:** Prompts to connect to your PS5 (`ftpsrv`) on startup or on demand, remembers your last LAN IP locally (`~/.config/ps5-totk-builder/ui_prefs.json`), and lists/manages active mods directly on `/data/totk-ps5/mods/`.
   - **Filtered GameBanana Mod Browser (TOTK Game ID `7617`):** 2-column visual card grid with thumbnails, category tabs with live counts, full detail modal with gallery zoom, live MB/% download & FTP progress banner, and automatic filtering that hides incompatible PC ReShade / Switch ExeFS code-patch (`.ips`/`.pchtxt`/`subsdk`) mods by default.
   - **Custom PS5 Artwork:** Includes custom `icon0.png` + 4K BC7 `pic0.dds`/`pic1.dds`, plus 1-click custom `icon0.png` download from any PNG/JPG URL.
@@ -61,38 +61,37 @@
 ## Quick Start (AppImage) / Inicio Rápido
 
 ### 1. GUI (Recommended / Recomendado)
-Download `PS5TotkBuilder-v0.1.3-linux-x64.AppImage` from **Releases**, mark executable, and launch on any Linux x64 distro (Ubuntu, SteamOS, Arch, Fedora, Debian, Mint — no Python or PyQt6 installation needed):
+Download `PS5TotkBuilder-v0.1.4-linux-x64.AppImage` from **Releases**, mark executable, and launch on any Linux x64 distro (Ubuntu, SteamOS, Arch, Fedora, Debian, Mint — no Python or PyQt6 installation needed):
 ```bash
-chmod +x PS5TotkBuilder-v0.1.3-linux-x64.AppImage
-./PS5TotkBuilder-v0.1.3-linux-x64.AppImage
+chmod +x PS5TotkBuilder-v0.1.4-linux-x64.AppImage
+./PS5TotkBuilder-v0.1.4-linux-x64.AppImage
 ```
 1. *(Optional)* Connect to your PS5 (`ftpsrv` IP + port `2121`) in the startup prompt, or click **Continue Offline**.
-2. Select your **Base Game (`.xci`/`.nsp`)** + optional **Update `.nsp` (v1.4.3)** + **`prod.keys`** (or already-extracted **`exefs/`** + **`romfs/`** folders).
-3. *(Optional)* Open **`○ Mods & GameBanana`** to browse PS5-compatible RomFS mods and install/delete directly on your PS5.
-4. Open **`× Deploy to PS5`**, check **"Upload `romfs.bin`"** on first install, and click **`⚡ Build + Deploy to PS5`** (or use the **Complete Shaders (MacNativeGames)** card to download, pre-translate, and atomically push the full PS5 shader pack).
+2. Select your already-decrypted **`exefs/`** and **`romfs/`** folders (v1.4.3).
+3. *(Optional)* Open **`3. Mods & GameBanana`** to browse PS5-compatible RomFS mods and install/delete directly on your PS5.
+4. Open **`4. Deploy to PS5`**, select your target drive (Internal SSD `/data`, M.2 NVMe `/mnt/ext1`, or USB), check **"Upload `romfs.bin`"** on first install, and click **`⚡ Build + Deploy to PS5`**.
 
 ### 2. CLI (Headless / Automation)
-From `.xci`/`.nsp` + `prod.keys`:
+From decrypted `exefs/` + `romfs/` folders (v1.4.3):
 ```bash
-./PS5TotkBuilder-v0.1.3-linux-x64.AppImage \
-  --game /path/to/totk_base.xci \
-  --update /path/to/totk_v143.nsp \
-  --keys /path/to/prod.keys \
+./PS5TotkBuilder-v0.1.4-linux-x64.AppImage \
+  --exefs /path/to/decrypted/exefs \
+  --romfs /path/to/decrypted/romfs \
   --pretranslate-shaders \
   --res 2560x1440 --hz 120 --frame-gen fsr3 --scale 75 --fps-limit 60 --lang es-419 \
   --deploy-ftp <PS5_IP> --ftp-port 2121 --deploy-romfs
 ```
 Download & pre-translate the full `MacNativeGames` shader pack and push atomically over FTP:
 ```bash
-./PS5TotkBuilder-v0.1.3-linux-x64.AppImage \
+./PS5TotkBuilder-v0.1.4-linux-x64.AppImage \
   --download-shaders \
   --deploy-shaders-only \
   --deploy-ftp <PS5_IP> --ftp-port 2121
 ```
 Inspect PS5 directory layout or verify toolchain:
 ```bash
-./PS5TotkBuilder-v0.1.3-linux-x64.AppImage --check
-./PS5TotkBuilder-v0.1.3-linux-x64.AppImage --show-layout
+./PS5TotkBuilder-v0.1.4-linux-x64.AppImage --check
+./PS5TotkBuilder-v0.1.4-linux-x64.AppImage --show-layout
 ```
 
 ---
@@ -156,16 +155,15 @@ Requires Linux x64, Python 3.12+, `git`, `cc`/`clang`, `make`, `ninja`, `unsquas
 ### One-Command Fresh-Clone Build (Recommended)
 
 ```bash
-# Clones upstream (if missing), bootstraps VMA/headers + PS5 kit, compiles hactool +
+# Clones upstream (if missing), bootstraps VMA/headers + PS5 kit, compiles
 # totk_xlate + prep_mvprev + libtotkrt_ps5.a, downloads appimagetool if needed,
-# packages out/PS5TotkBuilder-v0.1.3-linux-x64.AppImage, and verifies --check:
+# packages out/PS5TotkBuilder-v0.1.4-linux-x64.AppImage, and verifies --check:
 python3 scripts/build_from_scratch.py
 
 # Or go straight from fresh git clone -> AppImage -> build game -> deploy to PS5:
 python3 scripts/build_from_scratch.py \
-  --game /path/to/totk_base.nsp \
-  --update /path/to/totk_v1.4.3_update.nsp \
-  --keys /path/to/prod.keys \
+  --exefs /path/to/decrypted/exefs \
+  --romfs /path/to/decrypted/romfs \
   --deploy-ftp <PS5_IP>
 ```
 
@@ -173,7 +171,7 @@ python3 scripts/build_from_scratch.py \
 
 ```bash
 pytest -v tests/
-env -i PATH=/usr/bin:/bin HOME=/tmp ./out/PS5TotkBuilder-v0.1.3-linux-x64.AppImage --check
+env -i PATH=/usr/bin:/bin HOME=/tmp ./out/PS5TotkBuilder-v0.1.4-linux-x64.AppImage --check
 ```
 
 ---
@@ -185,4 +183,4 @@ env -i PATH=/usr/bin:/bin HOME=/tmp ./out/PS5TotkBuilder-v0.1.3-linux-x64.AppIma
 - **PS5 Homebrew Toolchain & Mesa RADV PS5:** `PS5_Vulkan`, `PS5_Longshot_Plus`, OpenOrbis & `ps5-payload-sdk` contributors.
 - **AMD FidelityFX SDK 1.1.4 (FSR 3.1.5):** Advanced Micro Devices, Inc. (MIT).
 - **License:** Released under the **MIT License** — see [LICENSE](LICENSE).
-- **Legal notice & attributions:** see [NOTICE](NOTICE) — zero Nintendo data, keys, or ROMs included; bring your own legal dump.
+- **Legal notice & attributions:** see [NOTICE](NOTICE) — zero Nintendo data, ROMs, or decryption tools included; bring your own legally dumped decrypted folders.
