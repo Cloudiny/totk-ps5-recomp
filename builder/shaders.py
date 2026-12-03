@@ -375,6 +375,59 @@ def _find_seed_programs(
     return None
 
 
+def choose_shader_scratch_base(
+    stage_dir: Path,
+    existing_pack: Path | None = None,
+    min_free_bytes: int = 8 * (1024**3),
+) -> Path:
+    """Pick a fast, writable scratch directory with enough free space for loose shaders + pack.tmp.
+
+    Translating ~45k shaders creates ~3.2 GiB of loose files and pack_shader_cache.py writes
+    a ~2.8 GiB temporary pack before unlinking them (~6.0 GiB peak, plus any existing pack
+    copied in for incremental reuse). On 8–16 GB RAM Linux systems `/tmp` is often a small
+    tmpfs (50% of RAM = 4–8 GiB), so require at least 8 GiB (+ existing pack size) before
+    choosing `/tmp`, otherwise fall back to local disk (`~/.cache`, `/var/tmp`, `stage_dir`).
+    """
+    override = os.environ.get("TOTK_SHADER_SCRATCH", "").strip()
+    if override:
+        p = Path(override).expanduser()
+        p.mkdir(parents=True, exist_ok=True)
+        return p
+
+    extra = 0
+    if existing_pack is not None:
+        try:
+            if existing_pack.is_file():
+                extra = existing_pack.stat().st_size
+        except OSError:
+            extra = 0
+    required = min_free_bytes + extra
+
+    candidates = [
+        Path("/tmp"),
+        Path.home() / ".cache" / "ps5-totk-builder",
+        Path("/var/tmp"),
+        stage_dir,
+    ]
+    best_cand: Path | None = None
+    best_free = -1
+    for cand in candidates:
+        try:
+            cand.mkdir(parents=True, exist_ok=True)
+            free = shutil.disk_usage(cand).free
+        except OSError:
+            continue
+        if free >= required:
+            return cand
+        if free > best_free:
+            best_free = free
+            best_cand = cand
+    if best_cand is not None:
+        return best_cand
+    stage_dir.mkdir(parents=True, exist_ok=True)
+    return stage_dir
+
+
 def update_and_repack_ps5_shaders(
     paths,
     *,
@@ -510,15 +563,10 @@ def update_and_repack_ps5_shaders(
 
     import tempfile
 
-    fast_base: Path | None = None
-    for cand_tmp in (Path("/tmp"), Path.home() / ".cache" / "ps5-totk-builder"):
-        try:
-            cand_tmp.mkdir(parents=True, exist_ok=True)
-            if shutil.disk_usage(cand_tmp).free >= 4 * (1024**3):
-                fast_base = cand_tmp
-                break
-        except OSError:
-            continue
+    fast_base = choose_shader_scratch_base(
+        stage_dir,
+        existing_pack=stage_pack if stage_pack.is_file() else None,
+    )
 
     env = os.environ.copy()
     env["TOTK_ZERO_LOCALS"] = "0"
@@ -533,7 +581,7 @@ def update_and_repack_ps5_shaders(
 
     with tempfile.TemporaryDirectory(
         prefix="totk_ps5_sc_",
-        dir=str(fast_base) if fast_base else None,
+        dir=str(fast_base),
     ) as fast_sc_str:
         fast_sc = Path(fast_sc_str)
         if stage_pack.is_file():
