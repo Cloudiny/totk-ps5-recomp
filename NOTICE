@@ -1,9 +1,10 @@
 LEGAL NOTICE & THIRD-PARTY ATTRIBUTIONS
 
 This repository and its release artifacts contain ZERO copyrighted Nintendo game
-code, assets, shaders, ROM data, or decryption keys. You must supply your own
-legally dumped copy of The Legend of Zelda: Tears of the Kingdom (v1.4.3) and
-Switch prod.keys to build the PlayStation 5 executable and shader cache.
+code, assets, shaders, ROM data, or decryption tools. You must supply your own
+legally dumped, already-decrypted `exefs/` and `romfs/` directories for
+The Legend of Zelda: Tears of the Kingdom (v1.4.3) to build the PlayStation 5
+executable and shader cache.
 
 "The Legend of Zelda" and "Nintendo Switch" are trademarks of Nintendo Co., Ltd.
 "PlayStation" and "DualSense" are trademarks of Sony Interactive Entertainment.
@@ -26,6 +27,5 @@ THIRD-PARTY PROJECTS & CREDITS
 - AMD FidelityFX SDK (MIT License) — FSR 3.1.5 Upscaling & Frame Generation.
 - GPUOpen Vulkan Memory Allocator (VMA, MIT License) & Khronos Vulkan Headers
   (Apache-2.0).
-- SciresM `hactool` (ISC License) — local user-supplied `.xci`/`.nsp` extraction.
 - `python-build-standalone`, `PyQt6`, `Pillow`, `Capstone`, `NumPy`, `LZ4`,
   `Zstandard`, `fontTools`, and `libopus`.

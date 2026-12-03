@@ -105,13 +105,9 @@ I18N: dict[str, dict[str, str]] = {
         "p_build_h": "Compilar & Pre-traducir Shaders",
         "p_build_s": "Genera eboot.bin (-O3 Zen 2), íconos PlayStation y caché RADV + mvprev desde tu copia legal del juego.",
         "c_src_t": "Origen del Juego",
-        "c_src_s": "Selecciona tu .xci/.nsp + prod.keys, o usa carpetas ya extraídas",
-        "c_adv_t": "Opcional · Carpetas ya extraídas y caché previo",
-        "lbl_game": "Juego base (.xci / .nsp)",
-        "lbl_update": "Update (.nsp opcional)",
-        "lbl_keys": "Switch prod.keys",
-        "lbl_exefs": "ExeFS extraído",
-        "lbl_romfs": "RomFS extraído",
+        "c_src_s": "Selecciona tus carpetas descifradas de ExeFS y RomFS (v1.4.3)",
+        "lbl_exefs": "Carpeta ExeFS descifrada",
+        "lbl_romfs": "Carpeta RomFS descifrada",
         "lbl_shaders": "Caché de shaders previo",
         "lbl_out": "Carpeta de salida",
         "btn_browse": "Examinar",
@@ -180,10 +176,8 @@ I18N: dict[str, dict[str, str]] = {
         "btn_ftp_only": "Solo Subir FTP",
         "btn_build": "▶  Compilar TOTK PS5",
         "btn_both": "⚡  Compilar + Enviar a PS5",
-        "err_no_game_t": "Faltan archivos del juego",
-        "err_no_game_m": "Selecciona un juego base (.xci/.nsp) o una carpeta ExeFS extraída.",
-        "err_no_keys_t": "Falta prod.keys",
-        "err_no_keys_m": "Para extraer archivos .xci/.nsp necesitas seleccionar tu Switch prod.keys.",
+        "err_no_game_t": "Faltan carpetas del juego",
+        "err_no_game_m": "Selecciona tu carpeta ExeFS descifrada (y opcionalmente RomFS) para compilar.",
         "welcome": f"[ps5-totk] PS5 TOTK Builder listo ({TITLE_ID}). Selecciona tu juego o conecta tu PS5.\n",
         "conn_title": "Conectar a tu PS5",
         "conn_sub": "Inicia ftpsrv en tu PS5 para ver tus mods instalados, subir archivos y desplegar directamente.",
@@ -211,13 +205,9 @@ I18N: dict[str, dict[str, str]] = {
         "p_build_h": "Build & Pre-Translate Shaders",
         "p_build_s": "Builds eboot.bin (-O3 Zen 2), PlayStation prompts & RADV + mvprev shader cache from your legal game copy.",
         "c_src_t": "Game Source",
-        "c_src_s": "Pick your .xci/.nsp + prod.keys, or point to already-extracted folders",
-        "c_adv_t": "Optional · Extracted Folders & Existing Shader Cache",
-        "lbl_game": "Base game (.xci / .nsp)",
-        "lbl_update": "Update (.nsp optional)",
-        "lbl_keys": "Switch prod.keys",
-        "lbl_exefs": "Extracted ExeFS",
-        "lbl_romfs": "Extracted RomFS",
+        "c_src_s": "Select your decrypted ExeFS and RomFS folders (v1.4.3)",
+        "lbl_exefs": "Decrypted ExeFS folder",
+        "lbl_romfs": "Decrypted RomFS folder",
         "lbl_shaders": "Existing shader cache",
         "lbl_out": "Output folder",
         "btn_browse": "Browse",
@@ -286,10 +276,8 @@ I18N: dict[str, dict[str, str]] = {
         "btn_ftp_only": "FTP Upload Only",
         "btn_build": "▶  Build TOTK PS5",
         "btn_both": "⚡  Build + Deploy to PS5",
-        "err_no_game_t": "Missing game files",
-        "err_no_game_m": "Select a base game (.xci/.nsp) or an extracted ExeFS folder.",
-        "err_no_keys_t": "Missing prod.keys",
-        "err_no_keys_m": "Switch prod.keys is required to extract .xci/.nsp game files.",
+        "err_no_game_t": "Missing game folders",
+        "err_no_game_m": "Select your decrypted ExeFS folder (and RomFS folder) to build.",
         "welcome": f"[ps5-totk] PS5 TOTK Builder ready ({TITLE_ID}). Pick your game dump or connect your PS5.\n",
         "conn_title": "Connect to your PS5",
         "conn_sub": "Start ftpsrv on your PS5 to view installed mods, push updates, and deploy directly.",
@@ -1864,43 +1852,22 @@ class PS5TotkWindow(QMainWindow):
         lay.addWidget(h)
         lay.addWidget(sub)
 
-        # Card 1: Game Source (clean 2-column grid instead of stretched 1600px rows!)
+        # Card 1: Decrypted Game Folders (clean 2x2 grid — ExeFS, RomFS, Output, optional Shaders)
         c_src, src_lay = self._make_card("c_src_t", "c_src_s")
         grid = QGridLayout()
         grid.setHorizontalSpacing(18)
         grid.setVerticalSpacing(12)
 
-        w_game, self.ed_game = self._make_path_field("lbl_game", filt="Switch Images (*.xci *.nsp);;All Files (*)")
-        w_upd, self.ed_update = self._make_path_field("lbl_update", filt="Switch Updates (*.nsp);;All Files (*)")
-        w_keys, self.ed_keys = self._make_path_field("lbl_keys", filt="Key Files (*.keys);;All Files (*)")
-        w_out, self.ed_out = self._make_path_field("lbl_out", default=self.prefs.get("out", str(Path.home() / "TOTK-PS5-Out")), pick_dir=True)
-
-        grid.addWidget(w_game, 0, 0)
-        grid.addWidget(w_upd, 0, 1)
-        grid.addWidget(w_keys, 1, 0)
-        grid.addWidget(w_out, 1, 1)
-        src_lay.addLayout(grid)
-
-        # Divider + optional extracted folders
-        div = QFrame()
-        div.setFixedHeight(1)
-        div.setStyleSheet("background-color: #1D293D;")
-        src_lay.addWidget(div)
-
-        adv_lbl = self._bind_tr(QLabel(), "c_adv_t")
-        adv_lbl.setStyleSheet(f"font-size: 12px; font-weight: 700; color: {C_GOLD};")
-        src_lay.addWidget(adv_lbl)
-
-        grid2 = QGridLayout()
-        grid2.setHorizontalSpacing(18)
-        grid2.setVerticalSpacing(10)
         w_exefs, self.ed_exefs = self._make_path_field("lbl_exefs", pick_dir=True)
         w_romfs, self.ed_romfs = self._make_path_field("lbl_romfs", pick_dir=True)
+        w_out, self.ed_out = self._make_path_field("lbl_out", default=self.prefs.get("out", str(Path.home() / "TOTK-PS5-Out")), pick_dir=True)
         w_sh, self.ed_shaders = self._make_path_field("lbl_shaders", pick_dir=True)
-        grid2.addWidget(w_exefs, 0, 0)
-        grid2.addWidget(w_romfs, 0, 1)
-        grid2.addWidget(w_sh, 1, 0, 1, 2)
-        src_lay.addLayout(grid2)
+
+        grid.addWidget(w_exefs, 0, 0)
+        grid.addWidget(w_romfs, 0, 1)
+        grid.addWidget(w_out, 1, 0)
+        grid.addWidget(w_sh, 1, 1)
+        src_lay.addLayout(grid)
         lay.addWidget(c_src)
 
         # Card 2: PS5 Profile
@@ -2857,16 +2824,9 @@ class PS5TotkWindow(QMainWindow):
             if self.ed_romfs.text().strip():
                 cmd += ["--romfs", self.ed_romfs.text().strip()]
         else:
-            if self.ed_game.text().strip():
-                cmd += ["--game", self.ed_game.text().strip()]
-                if self.ed_update.text().strip():
-                    cmd += ["--update", self.ed_update.text().strip()]
-                if self.ed_keys.text().strip():
-                    cmd += ["--keys", self.ed_keys.text().strip()]
-            else:
-                cmd += ["--exefs", self.ed_exefs.text().strip()]
-                if self.ed_romfs.text().strip():
-                    cmd += ["--romfs", self.ed_romfs.text().strip()]
+            cmd += ["--exefs", self.ed_exefs.text().strip()]
+            if self.ed_romfs.text().strip():
+                cmd += ["--romfs", self.ed_romfs.text().strip()]
             if self.ed_shaders.text().strip():
                 cmd += ["--shaders", self.ed_shaders.text().strip()]
             if not self.chk_prompts.isChecked():
@@ -2911,12 +2871,8 @@ class PS5TotkWindow(QMainWindow):
 
     def _validate(self, *, need_ftp: bool, deploy_only: bool) -> bool:
         if not deploy_only:
-            if not self.ed_game.text().strip() and not self.ed_exefs.text().strip():
+            if not self.ed_exefs.text().strip():
                 QMessageBox.warning(self, self.tr_key("err_no_game_t"), self.tr_key("err_no_game_m"))
-                self.select_page("build")
-                return False
-            if self.ed_game.text().strip() and not self.ed_keys.text().strip():
-                QMessageBox.warning(self, self.tr_key("err_no_keys_t"), self.tr_key("err_no_keys_m"))
                 self.select_page("build")
                 return False
         if need_ftp and not self.ed_ftp_host.text().strip():

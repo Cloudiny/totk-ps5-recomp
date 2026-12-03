@@ -32,71 +32,6 @@ from .pipeline import (
 from .shaders import download_shader_list, update_and_repack_ps5_shaders
 
 
-def extract_single_game_file(
-    paths,
-    game_file: Path,
-    keys_file: Path | None,
-    work_dir: Path,
-    update_file: Path | None = None,
-) -> tuple[Path, Path]:
-    """Extract a .xci/.nsp base game (and optional update .nsp) into work_dir/extracted/v*/{exefs,romfs}."""
-    extract_py = paths.totk_tools_dir / "extract.py"
-    if not extract_py.is_file():
-        raise FileNotFoundError(f"Extractor script missing: {extract_py}")
-    if not game_file.is_file():
-        raise FileNotFoundError(f"Game file not found: {game_file}")
-    if not keys_file or not keys_file.is_file():
-        raise FileNotFoundError("Switch prod.keys (--keys) is required to extract .xci/.nsp game files")
-    work_dir.mkdir(parents=True, exist_ok=True)
-    # Invalidate stale v0 extraction cache if the user switched base .nsp/.xci files
-    # (upstream extract.py skips extract_exefs when v0/exefs matches, leaving extraction-manifest.json
-    # pointing at the old/damaged source file!).
-    v0_dir = work_dir / "extracted" / "v0"
-    v0_manifest = v0_dir / "extraction-manifest.json"
-    if v0_manifest.is_file():
-        try:
-            import json as _json
-
-            m = _json.loads(v0_manifest.read_text(encoding="utf-8"))
-            same_src = (
-                m.get("source") == str(game_file.resolve())
-                and m.get("source_size") == game_file.stat().st_size
-            )
-        except Exception:
-            same_src = False
-        if not same_src:
-            print(f"[ps5-totk] Base game source changed; clearing stale cache {v0_dir}...")
-            shutil.rmtree(v0_dir, ignore_errors=True)
-    cmd = [
-        str(paths.python_bin),
-        str(extract_py),
-        "--base",
-        str(game_file),
-        "--keys",
-        str(keys_file),
-        "--work",
-        str(work_dir),
-    ]
-    if update_file and update_file.is_file():
-        cmd += ["--update", str(update_file)]
-    else:
-        empty_cfg = work_dir / ".empty_extract.toml"
-        if not empty_cfg.is_file():
-            empty_cfg.write_text("", encoding="utf-8")
-        cmd += ["--config", str(empty_cfg)]
-    hactool = paths.totk_tools_dir.parent / "toolchain" / "hactool" / "hactool"
-    if hactool.is_file():
-        cmd += ["--hactool", str(hactool)]
-    print(f"[ps5-totk] Extracting {game_file.name} -> {work_dir / 'extracted'}...")
-    subprocess.run(cmd, check=True)
-    ex_root = work_dir / "extracted"
-    for ver in ("v143", "v121", "v112", "v110", "v0"):
-        cand = ex_root / ver
-        if (cand / "exefs" / "main").is_file() and (cand / "romfs" / "romfs.bin").is_file():
-            return cand / "exefs", cand / "romfs"
-    raise FileNotFoundError(f"Extraction finished but no valid exefs/romfs found under {ex_root}")
-
-
 def resolve_build_dirs(paths, out_arg: Path | None, work_arg: Path | None) -> tuple[Path, Path]:
     """Return writable (out_root, work_dir); never place work_dir inside a read-only AppImage mount."""
     in_appimage = (paths.project_root / "kit_bundle").is_dir() or not os.access(paths.project_root, os.W_OK)
@@ -132,7 +67,6 @@ def run_check(paths) -> int:
     if bundle.is_dir():
         for label, req in (
             ("runtime lib", bundle / "libtotkrt_ps5.a"),
-            ("hactool", paths.totk_tools_dir.parent / "toolchain" / "hactool" / "hactool"),
             ("prep_mvprev", bundle / "linux-tools" / "prep_mvprev"),
             ("totk_xlate", bundle / "linux-tools" / "totk_xlate"),
             ("totk_xlate.id", bundle / "linux-tools" / "totk_xlate.id"),
@@ -148,13 +82,13 @@ def run_check(paths) -> int:
             print("[FAIL] missing ninja build tool", file=sys.stderr)
             return 1
         print(f"[check] ninja        : {ninja_path}")
-        for mod_name in ("compression.zstd", "cryptography", "capstone", "lz4", "zstandard", "numpy", "fontTools", "PIL"):
+        for mod_name in ("compression.zstd", "capstone", "lz4", "zstandard", "numpy", "fontTools", "PIL"):
             try:
                 importlib.import_module(mod_name)
             except Exception as exc:
                 print(f"[FAIL] missing bundled Python module '{mod_name}': {exc}", file=sys.stderr)
                 return 1
-        print("[check] py modules   : compression.zstd, cryptography, capstone, lz4, zstandard, numpy, fontTools, PIL")
+        print("[check] py modules   : compression.zstd, capstone, lz4, zstandard, numpy, fontTools, PIL")
     print("[ok] PS5 TOTK Builder kit self-check PASSED")
     return 0
 
@@ -164,11 +98,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--check", action="store_true", help="Verify kit & toolchain")
     parser.add_argument("--show-layout", action="store_true", help="Print exact PS5 directory layout")
     parser.add_argument("--build-runtime-lib", action="store_true", help="Build reusable libtotkrt_ps5.a only")
-    parser.add_argument("--game", type=Path, default=None, help="Base TOTK game file (.xci / .nsp)")
-    parser.add_argument("--update", type=Path, default=None, help="Optional TOTK update file (.nsp, e.g. v1.4.3)")
-    parser.add_argument("--keys", type=Path, default=None, help="Switch prod.keys (for --game)")
-    parser.add_argument("--exefs", type=Path, default=None, help="Extracted ExeFS directory")
-    parser.add_argument("--romfs", type=Path, default=None, help="Extracted RomFS directory")
+    parser.add_argument("--exefs", type=Path, default=None, help="Decrypted ExeFS directory (v1.4.3)")
+    parser.add_argument("--romfs", type=Path, default=None, help="Decrypted RomFS directory (v1.4.3)")
     parser.add_argument("--gen-dir", type=Path, default=None, help="Existing lifted C directory")
     parser.add_argument("--skip-lift", action="store_true", help="Reuse existing --gen-dir without re-lifting")
     parser.add_argument("--shaders", type=Path, default=None, help="Directory with pre-translated shader caches")
@@ -273,7 +204,7 @@ def main(argv: list[str] | None = None) -> int:
     data_out = out_root / "data_totk_ps5"
 
     # Standalone shader-list download / repack / shader-only FTP deploy flow
-    if (args.download_shaders or args.deploy_shaders_only) and not args.game and not args.exefs:
+    if (args.download_shaders or args.deploy_shaders_only) and not args.exefs:
         if args.download_shaders:
             stage_dir = (
                 args.shaders.resolve()
@@ -320,10 +251,8 @@ def main(argv: list[str] | None = None) -> int:
     romfs_dir = args.romfs
 
     if not args.deploy_only:
-        if args.game:
-            exefs_dir, romfs_dir = extract_single_game_file(paths, args.game, args.keys, work_dir, args.update)
         if not exefs_dir:
-            parser.error("Provide --game <totk.xci|nsp> or --exefs <dir> (or --deploy-only)")
+            parser.error("Provide --exefs <decrypted_exefs_dir> (and --romfs <decrypted_romfs_dir>), or --deploy-only")
 
         shader_list_path = args.shader_list.resolve() if args.shader_list else None
         if args.download_shaders and shader_list_path is None:

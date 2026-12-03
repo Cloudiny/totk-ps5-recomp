@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Package PS5TotkBuilder-v0.1.3-linux-x64.AppImage (modeled after PS5LongshotPlusBuilder).
+"""Package PS5TotkBuilder-v0.1.4-linux-x64.AppImage (modeled after PS5LongshotPlusBuilder).
 
-Contains ZERO Nintendo game data:
+Contains ZERO Nintendo game data or decryption tools:
   - Prebuilt game-free libtotkrt_ps5.a (all TOTK runtime + PS5 backends + Opus)
   - PS5 toolchain (clang, ld.lld, llvm-nm, ps5-native-tool) + Mesa RADV PS5 + PS5 SDK
-  - TOTK lifter (recomp/), romfs_index.py, extract.py, install-side runtime .c & headers
+  - TOTK lifter (recomp/), romfs_index.py, shader & prompt tools, install-side runtime .c & headers
   - Custom TOTK PS5 branding (icon0.png, 4K BC7 pic0/pic1.dds, param.json for PPSA99199)
-  - CLI + Tkinter GUI entrypoint (AppRun)
+  - CLI + PyQt6 GUI entrypoint (AppRun)
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 TOTK_SRC = Path(os.environ.get("TOTK_UPSTREAM_SRC", str(PROJECT_ROOT.parent / "totk-linux-native-recomp")))
 APPDIR = PROJECT_ROOT / "AppDir"
-OUT_APPIMAGE = PROJECT_ROOT / "out" / "PS5TotkBuilder-v0.1.3-linux-x64.AppImage"
+OUT_APPIMAGE = PROJECT_ROOT / "out" / "PS5TotkBuilder-v0.1.4-linux-x64.AppImage"
 CACHE_DIR = PROJECT_ROOT / ".local" / "builder-downloads"
 APPIMAGETOOL = Path(shutil.which("appimagetool") or (Path.home() / ".local" / "bin" / "appimagetool"))
 APPIMAGETOOL_URL = (
@@ -57,7 +57,6 @@ BUNDLED_PACKAGES = [
     "PyQt6==6.12.1",
     "Pillow>=10.4.0",
     "capstone==5.0.9",
-    "cryptography>=44.0.0",
     "lz4==4.4.5",
     "ninja>=1.11.1",
     "zstandard==0.25.0",
@@ -86,7 +85,7 @@ def _prepare_standalone_python() -> Path:
     """Download & cache CPython 3.13 standalone with PyQt6 + all lifter wheels."""
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     env_dir = CACHE_DIR / "python313-env"
-    marker = env_dir / ".totk_pkgs_ready_v2"
+    marker = env_dir / ".totk_pkgs_ready_v3"
     if marker.is_file() and (env_dir / "bin" / "python3").is_file():
         return env_dir
 
@@ -190,7 +189,7 @@ def stage_appdir() -> Path:
     for bname in req_xlate:
         shutil.copy2(xlate_dir / bname, lt_dst / bname)
 
-    # 5. TOTK lifter (recomp/), minimal tools/ (+ vendor/macnativegames + hactool for .xci/.nsp), and runtime headers
+    # 5. TOTK lifter (recomp/), minimal decrypted-files tools/, and runtime headers
     totk_dst = bundle / "totk-src"
     copy_clean_tree(
         TOTK_SRC / "recomp",
@@ -202,10 +201,8 @@ def stage_appdir() -> Path:
     for tname in (
         "button_icons.py",
         "check_content.py",
-        "extract.py",
         "hostmem.py",
         "make_romfs_patches.py",
-        "ncz.py",
         "pack_shader_cache.py",
         "prepare_shaders.py",
         "romfs_index.py",
@@ -235,20 +232,6 @@ def stage_appdir() -> Path:
             shutil.copy2(dl_tsv, bundled_tsv)
     if not (bundled_tsv.is_file() and bundled_tsv.stat().st_size > 1_000_000):
         raise FileNotFoundError(f"Missing complete MacNativeGames shader_list.tsv at {bundled_tsv}")
-    if (TOTK_SRC / "tools" / "vendor" / "macnativegames").is_dir():
-        copy_clean_tree(
-            TOTK_SRC / "tools" / "vendor" / "macnativegames",
-            tools_dst / "vendor" / "macnativegames",
-            ignore_fn=shutil.ignore_patterns("__pycache__", "*.pyc"),
-        )
-    hactool_bin = PROJECT_ROOT / "build" / "hactool" / "hactool"
-    if not hactool_bin.is_file():
-        raise FileNotFoundError(
-            f"Missing {hactool_bin} — run `python3 scripts/build_from_scratch.py` to compile hactool before packaging."
-        )
-    ht_dst = totk_dst / "toolchain" / "hactool"
-    ht_dst.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(hactool_bin, ht_dst / "hactool")
 
     rt_dst = totk_dst / "runtime"
     rt_dst.mkdir(parents=True)

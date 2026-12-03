@@ -556,7 +556,7 @@ def test_appimage_work_dir_never_inside_readonly_bundle(tmp_path: Path) -> None:
     assert not str(work_dir).startswith(str(app_root))
 
     pkgs = " ".join(mk.BUNDLED_PACKAGES)
-    assert "cryptography" in pkgs
+    assert "cryptography" not in pkgs
     assert "ninja" in pkgs
 
 
@@ -624,46 +624,23 @@ def test_gui_window_instantiates_offscreen() -> None:
     assert res.returncode == 0, f"GUI failed to instantiate offscreen:\n{res.stdout}\n{res.stderr}"
 
 
-def test_extract_single_game_file_clears_stale_v0_manifest_when_source_changes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import json
-    from types import SimpleNamespace
+def test_builder_decrypted_only_hygiene() -> None:
     import builder.cli as cli_mod
+    import scripts.make_appimage as mk
 
-    tools_dir = tmp_path / "tools"
-    tools_dir.mkdir()
-    (tools_dir / "extract.py").write_text("# stub\n", encoding="utf-8")
+    parser = cli_mod.build_arg_parser()
+    option_strings = {opt for act in parser._actions for opt in act.option_strings}
+    assert "--exefs" in option_strings
+    assert "--romfs" in option_strings
+    assert "--keys" not in option_strings
+    assert "--game" not in option_strings
+    assert "--update" not in option_strings
+    assert not hasattr(cli_mod, "extract_single_game_file")
 
-    old_nsp = tmp_path / "damaged.nsp"
-    new_xci = tmp_path / "clean.xci"
-    keys = tmp_path / "prod.keys"
-    old_nsp.write_bytes(b"OLD")
-    new_xci.write_bytes(b"NEW_CLEAN_XCI")
-    keys.write_text("k=1\n", encoding="utf-8")
-
-    work = tmp_path / "work"
-    v0_dir = work / "extracted" / "v0"
-    (v0_dir / "exefs").mkdir(parents=True)
-    (v0_dir / "extraction-manifest.json").write_text(
-        json.dumps({"source": str(old_nsp.resolve()), "source_size": old_nsp.stat().st_size}),
-        encoding="utf-8",
-    )
-
-    def fake_run(cmd, check=True):
-        # By the time extract.py runs, stale v0_dir MUST already be wiped
-        assert not (v0_dir / "extraction-manifest.json").exists()
-        (v0_dir / "exefs").mkdir(parents=True, exist_ok=True)
-        (v0_dir / "romfs").mkdir(parents=True, exist_ok=True)
-        (v0_dir / "exefs" / "main").write_bytes(b"MAIN")
-        (v0_dir / "romfs" / "romfs.bin").write_bytes(b"ROMFS")
-        return SimpleNamespace(returncode=0)
-
-    monkeypatch.setattr(cli_mod.subprocess, "run", fake_run)
-    fake_paths = SimpleNamespace(python_bin=Path(sys.executable), totk_tools_dir=tools_dir)
-    exefs, romfs = cli_mod.extract_single_game_file(fake_paths, new_xci, keys, work)
-    assert exefs == v0_dir / "exefs"
-    assert romfs == v0_dir / "romfs"
+    mk_src = Path(mk.__file__).read_text(encoding="utf-8")
+    assert "hactool" not in mk_src
+    assert "extract.py" not in mk_src
+    assert "cryptography" not in mk_src
 
 
 def test_compat_compression_zstd_shim_roundtrip() -> None:

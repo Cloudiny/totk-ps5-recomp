@@ -2,23 +2,22 @@
 """100% reproducible fresh-clone bootstrapper for totk-ps5-recomp.
 
 From a clean `git clone`, this single script builds every prerequisite and produces a
-fully self-contained Linux x64 AppImage (`out/PS5TotkBuilder-v0.1.3-linux-x64.AppImage`):
+fully self-contained Linux x64 AppImage (`out/PS5TotkBuilder-v0.1.4-linux-x64.AppImage`):
 
   1. Clones or locates `totk-linux-native-recomp` (`--upstream-dir` / `TOTK_UPSTREAM_SRC`).
   2. Runs `scripts/setup_deps.py` (GPUOpen VMA v3.3.0 + Vulkan/Opus/Zstd headers).
   3. Bootstraps `third_party/ps5-kit/` (from existing kit, `--kit-dir`, sibling OOT kit,
      `--kit-appimage`, or automatically downloading the pinned upstream PS5 builder kit).
-  4. Compiles `build/hactool/hactool` from SciresM/hactool (pinned commit + patches).
-  5. Compiles `build/xlate_mvprev/{totk_xlate,totk_xlate.id}` (NativeAOT Ryujinx + patches)
+  4. Compiles `build/xlate_mvprev/{totk_xlate,totk_xlate.id}` (NativeAOT Ryujinx + patches)
      and `build/xlate_mvprev/prep_mvprev` (offline PS5 shader pre-translator harness).
-  6. Compiles `build/libtotkrt_ps5.a` (game-free PS5 runtime archive).
-  7. Packages and verifies `out/PS5TotkBuilder-v0.1.3-linux-x64.AppImage` + `SHA256SUMS.txt`.
-  8. Optionally builds & deploys the game to a PS5 immediately if `--game` is provided.
+  5. Compiles `build/libtotkrt_ps5.a` (game-free PS5 runtime archive).
+  6. Packages and verifies `out/PS5TotkBuilder-v0.1.4-linux-x64.AppImage` + `SHA256SUMS.txt`.
+  7. Optionally builds & deploys the game to a PS5 immediately if `--exefs` is provided.
 
 Usage:
   python3 scripts/build_from_scratch.py
-  python3 scripts/build_from_scratch.py --game /path/base.nsp --update /path/v143.nsp \\
-      --keys /path/prod.keys --deploy-ftp <PS5_IP>
+  python3 scripts/build_from_scratch.py --exefs /path/to/exefs --romfs /path/to/romfs \\
+      --deploy-ftp <PS5_IP>
 """
 
 from __future__ import annotations
@@ -143,31 +142,6 @@ def ensure_ps5_kit(
     return dest
 
 
-def ensure_hactool(upstream_dir: Path, force: bool = False) -> Path:
-    out_dir = PROJECT_ROOT / "build" / "hactool"
-    bin_path = out_dir / "hactool"
-    if not force and bin_path.is_file():
-        print(f"[ok] hactool already ready: {bin_path}")
-        return bin_path
-    build_hactool = upstream_dir / "tools" / "build_hactool.py"
-    if not build_hactool.is_file():
-        raise FileNotFoundError(f"Missing upstream build_hactool.py: {build_hactool}")
-    _run(
-        [
-            sys.executable,
-            str(build_hactool),
-            "--src",
-            str(PROJECT_ROOT / "build" / "hactool_src"),
-            "--out",
-            str(out_dir),
-        ],
-        "compile hactool (SciresM pinned commit + patches)",
-    )
-    if not bin_path.is_file():
-        raise RuntimeError(f"hactool build did not produce {bin_path}")
-    return bin_path
-
-
 def build_prep_mvprev(upstream_dir: Path, out_bin: Path, cc: str | None = None) -> Path:
     """Compile the standalone Linux host shader pre-translator harness (prep_mvprev)."""
     compiler = cc or shutil.which("clang") or shutil.which("cc") or shutil.which("gcc")
@@ -262,9 +236,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--force", action="store_true", help="Force rebuilding cached prerequisites")
 
     # Optional end-to-end game build & PS5 FTP deploy right after AppImage creation
-    ap.add_argument("--game", type=Path, default=None, help="Optional TOTK base .nsp/.xci to build immediately")
-    ap.add_argument("--update", type=Path, default=None, help="Optional TOTK v1.4.3 update .nsp")
-    ap.add_argument("--keys", type=Path, default=None, help="Switch prod.keys (for --game)")
+    ap.add_argument("--exefs", type=Path, default=None, help="Optional decrypted TOTK v1.4.3 ExeFS directory to build immediately")
+    ap.add_argument("--romfs", type=Path, default=None, help="Optional decrypted TOTK v1.4.3 RomFS directory")
     ap.add_argument("--out", type=Path, default=None, help="Output folder for game build")
     ap.add_argument("--deploy-ftp", default=None, help="PS5 IP to deploy game after building")
     ap.add_argument("--ftp-port", type=int, default=2121, help="PS5 FTP port (default: 2121)")
@@ -282,7 +255,6 @@ def main(argv: list[str] | None = None) -> int:
 
     _run([sys.executable, str(PROJECT_ROOT / "scripts" / "setup_deps.py")], "bootstrap VMA & system headers", env=env)
     ensure_ps5_kit(kit_dir=args.kit_dir, kit_appimage=args.kit_appimage, force=args.force)
-    ensure_hactool(upstream_dir, force=args.force)
     ensure_xlate_tools(upstream_dir, force=args.force)
 
     rt_obj_dir = PROJECT_ROOT / "build" / "probe_rt_obj"
@@ -333,19 +305,17 @@ def main(argv: list[str] | None = None) -> int:
         "verify standalone AppImage in isolated environment",
     )
 
-    if args.game:
+    if args.exefs:
         cmd = [
             str(OUT_APPIMAGE),
-            "--game",
-            str(args.game.resolve()),
+            "--exefs",
+            str(args.exefs.resolve()),
             "--pretranslate-shaders",
             "--jobs",
             str(args.jobs),
         ]
-        if args.update:
-            cmd += ["--update", str(args.update.resolve())]
-        if args.keys:
-            cmd += ["--keys", str(args.keys.resolve())]
+        if args.romfs:
+            cmd += ["--romfs", str(args.romfs.resolve())]
         if args.out:
             cmd += ["--out", str(args.out.resolve())]
         if args.deploy_ftp:
