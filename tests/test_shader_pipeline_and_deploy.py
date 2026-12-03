@@ -680,3 +680,65 @@ def test_compat_compression_zstd_shim_roundtrip() -> None:
         assert zf.read() == sample
     with pytest.raises(cz.ZstdError):
         cz.decompress(b"not-a-valid-zstd-frame")
+
+
+def test_choose_shader_scratch_base_avoids_small_tmpfs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from collections import namedtuple
+    import builder.shaders as sh_mod
+
+    Usage = namedtuple("Usage", ["total", "used", "free"])
+    gib = 1024**3
+
+    fake_home = tmp_path / "home"
+    fake_cache = fake_home / ".cache" / "ps5-totk-builder"
+    stage_dir = tmp_path / "stage"
+    stage_dir.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.delenv("TOTK_SHADER_SCRATCH", raising=False)
+
+    # Scenario 1: 12 GB RAM laptop where /tmp tmpfs has only 5.8 GiB free -> must skip /tmp and pick ~/.cache
+    free_map = {
+        Path("/tmp"): int(5.8 * gib),
+        fake_cache: 120 * gib,
+        Path("/var/tmp"): 120 * gib,
+        stage_dir: 120 * gib,
+    }
+
+    def fake_disk_usage(p: Path):
+        p = Path(p)
+        for k, v in free_map.items():
+            if p == k:
+                return Usage(v, 0, v)
+        return Usage(10 * gib, 0, 10 * gib)
+
+    monkeypatch.setattr(sh_mod.shutil, "disk_usage", fake_disk_usage)
+    chosen = sh_mod.choose_shader_scratch_base(stage_dir)
+    assert chosen == fake_cache
+
+    # Scenario 2: /tmp has 9 GiB free -> fine for fresh build (>= 8 GiB),
+    # but NOT enough when reusing an existing 2.8 GiB shader-cache.pack (needs >= 10.8 GiB)
+    free_map[Path("/tmp")] = 9 * gib
+    assert sh_mod.choose_shader_scratch_base(stage_dir) == Path("/tmp")
+
+    existing_pack = tmp_path / "shader-cache.pack"
+    existing_pack.write_bytes(b"\x00")
+    orig_stat = Path.stat
+
+    class _FakeStat:
+        st_size = int(2.8 * gib)
+        st_mode = 0o100644
+
+    monkeypatch.setattr(
+        Path,
+        "stat",
+        lambda self, *a, **kw: _FakeStat() if self == existing_pack else orig_stat(self, *a, **kw),
+    )
+    assert sh_mod.choose_shader_scratch_base(stage_dir, existing_pack=existing_pack) == fake_cache
+
+    # Scenario 3: explicit TOTK_SHADER_SCRATCH override wins
+    custom_scratch = tmp_path / "custom_scratch"
+    monkeypatch.setenv("TOTK_SHADER_SCRATCH", str(custom_scratch))
+    assert sh_mod.choose_shader_scratch_base(stage_dir) == custom_scratch
+    assert custom_scratch.is_dir()

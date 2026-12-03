@@ -13,7 +13,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 KIT_ROOT = PROJECT_ROOT / "third_party" / "ps5-kit"
 OUT_TITLE = PROJECT_ROOT / "out" / "PPSA99199"
 OUT_DATA = PROJECT_ROOT / "out" / "data_totk_ps5"
-APPIMAGE = PROJECT_ROOT / "out" / "PS5TotkBuilder-v0.1.2-linux-x64.AppImage"
+APPIMAGE = PROJECT_ROOT / "out" / "PS5TotkBuilder-v0.1.3-linux-x64.AppImage"
 TOTK_SOURCE = Path(os.environ.get("TOTK_UPSTREAM_SRC", str(Path(__file__).resolve().parent.parent.parent / "totk-linux-native-recomp")))
 
 

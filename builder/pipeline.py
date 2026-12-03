@@ -650,16 +650,13 @@ def pretranslate_ps5_shaders(
                 print(f"[ps5-totk] Added {vs_n} mvprev VS records to seed-answers.bin (total {n + vs_n})")
 
     import tempfile
+    from .shaders import choose_shader_scratch_base
 
-    fast_base: Path | None = None
-    for cand_tmp in (Path("/tmp"), Path.home() / ".cache" / "ps5-totk-builder"):
-        try:
-            cand_tmp.mkdir(parents=True, exist_ok=True)
-            if shutil.disk_usage(cand_tmp).free >= 4 * (1024**3):
-                fast_base = cand_tmp
-                break
-        except OSError:
-            continue
+    existing_pack = sc_out / "shader-cache.pack"
+    fast_base = choose_shader_scratch_base(
+        stage_dir,
+        existing_pack=existing_pack if existing_pack.is_file() else None,
+    )
 
     env = os.environ.copy()
     env["TOTK_ZERO_LOCALS"] = "0"
@@ -672,10 +669,9 @@ def pretranslate_ps5_shaders(
 
     with tempfile.TemporaryDirectory(
         prefix="totk_ps5_sc_",
-        dir=str(fast_base) if fast_base else None,
+        dir=str(fast_base),
     ) as fast_sc_str:
         fast_sc_dir = Path(fast_sc_str)
-        existing_pack = sc_out / "shader-cache.pack"
         if existing_pack.is_file():
             shutil.copy2(existing_pack, fast_sc_dir / "shader-cache.pack")
 
