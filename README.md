@@ -70,10 +70,10 @@
 ## Quick Start (AppImage) / Inicio Rápido
 
 ### 1. GUI (Recommended / Recomendado)
-Download `PS5TotkBuilder-v0.1.4-linux-x64.AppImage` from **Releases**, mark executable, and launch on any Linux x64 distro (Ubuntu, SteamOS, Arch, Fedora, Debian, Mint — no Python or PyQt6 installation needed):
+Download `PS5TotkBuilder-v0.1.5-linux-x64.AppImage` from **Releases**, mark executable, and launch on any Linux x64 distro (Ubuntu, SteamOS, Arch, Fedora, Debian, Mint — no Python or PyQt6 installation needed):
 ```bash
-chmod +x PS5TotkBuilder-v0.1.4-linux-x64.AppImage
-./PS5TotkBuilder-v0.1.4-linux-x64.AppImage
+chmod +x PS5TotkBuilder-v0.1.5-linux-x64.AppImage
+./PS5TotkBuilder-v0.1.5-linux-x64.AppImage
 ```
 1. *(Optional)* Connect to your PS5 (`ftpsrv` IP + port `2121`) in the startup prompt, or click **Continue Offline**.
 2. Select your already-decrypted **`exefs/`** and **`romfs/`** folders (v1.4.3).
@@ -83,7 +83,7 @@ chmod +x PS5TotkBuilder-v0.1.4-linux-x64.AppImage
 ### 2. CLI (Headless / Automation)
 From decrypted `exefs/` + `romfs/` folders (v1.4.3):
 ```bash
-./PS5TotkBuilder-v0.1.4-linux-x64.AppImage \
+./PS5TotkBuilder-v0.1.5-linux-x64.AppImage \
   --exefs /path/to/decrypted/exefs \
   --romfs /path/to/decrypted/romfs \
   --pretranslate-shaders \
@@ -92,15 +92,15 @@ From decrypted `exefs/` + `romfs/` folders (v1.4.3):
 ```
 Download & pre-translate the full `MacNativeGames` shader pack and push atomically over FTP:
 ```bash
-./PS5TotkBuilder-v0.1.4-linux-x64.AppImage \
+./PS5TotkBuilder-v0.1.5-linux-x64.AppImage \
   --download-shaders \
   --deploy-shaders-only \
   --deploy-ftp <PS5_IP> --ftp-port 2121
 ```
 Inspect PS5 directory layout or verify toolchain:
 ```bash
-./PS5TotkBuilder-v0.1.4-linux-x64.AppImage --check
-./PS5TotkBuilder-v0.1.4-linux-x64.AppImage --show-layout
+./PS5TotkBuilder-v0.1.5-linux-x64.AppImage --check
+./PS5TotkBuilder-v0.1.5-linux-x64.AppImage --show-layout
 ```
 
 ---
@@ -166,7 +166,7 @@ Requires Linux x64, Python 3.12+, `git`, `cc`/`clang`, `make`, `ninja`, `unsquas
 ```bash
 # Clones upstream (if missing), bootstraps VMA/headers + PS5 kit, compiles
 # totk_xlate + prep_mvprev + libtotkrt_ps5.a, downloads appimagetool if needed,
-# packages out/PS5TotkBuilder-v0.1.4-linux-x64.AppImage, and verifies --check:
+# packages out/PS5TotkBuilder-v0.1.5-linux-x64.AppImage, and verifies --check:
 python3 scripts/build_from_scratch.py
 
 # Or go straight from fresh git clone -> AppImage -> build game -> deploy to PS5:
@@ -180,7 +180,7 @@ python3 scripts/build_from_scratch.py \
 
 ```bash
 pytest -v tests/
-env -i PATH=/usr/bin:/bin HOME=/tmp ./out/PS5TotkBuilder-v0.1.4-linux-x64.AppImage --check
+env -i PATH=/usr/bin:/bin HOME=/tmp ./out/PS5TotkBuilder-v0.1.5-linux-x64.AppImage --check
 ```
 
 ---

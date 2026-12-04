@@ -532,7 +532,11 @@ def update_and_repack_ps5_shaders(
             f"fout={seed_stats['non_default_fout']:,}, mvprev={seed_stats['mvprev_vs']:,})"
         )
     elif romfs_dir and romfs_dir.is_dir() and prep_py.is_file():
-        log(f"[shaders] Extracting shader inventory from RomFS ({romfs_dir}) with {tsv_path.name}...")
+        from .pipeline import ensure_packed_romfs
+
+        cand_exefs = romfs_dir.parent / "exefs"
+        packed_romfs = ensure_packed_romfs(romfs_dir, stage_dir.parent) or romfs_dir
+        log(f"[shaders] Extracting shader inventory from RomFS ({packed_romfs}) with {tsv_path.name}...")
         prep_cmd = [
             str(paths.python_bin),
             str(prep_py),
@@ -540,12 +544,11 @@ def update_and_repack_ps5_shaders(
             "--version",
             ver_tag,
             "--romfs",
-            str(romfs_dir),
+            str(packed_romfs),
             "--list",
             str(tsv_path),
             "--no-run",
         ]
-        cand_exefs = romfs_dir.parent / "exefs"
         if cand_exefs.is_dir():
             prep_cmd += ["--exefs", str(cand_exefs)]
         subprocess.run(prep_cmd, check=True)

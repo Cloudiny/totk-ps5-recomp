@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Package PS5TotkBuilder-v0.1.4-linux-x64.AppImage (modeled after PS5LongshotPlusBuilder).
+"""Package PS5TotkBuilder-v0.1.5-linux-x64.AppImage (modeled after PS5LongshotPlusBuilder).
 
 Contains ZERO Nintendo game data or decryption tools:
   - Prebuilt game-free libtotkrt_ps5.a (all TOTK runtime + PS5 backends + Opus)
@@ -24,7 +24,7 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 TOTK_SRC = Path(os.environ.get("TOTK_UPSTREAM_SRC", str(PROJECT_ROOT.parent / "totk-linux-native-recomp")))
 APPDIR = PROJECT_ROOT / "AppDir"
-OUT_APPIMAGE = PROJECT_ROOT / "out" / "PS5TotkBuilder-v0.1.4-linux-x64.AppImage"
+OUT_APPIMAGE = PROJECT_ROOT / "out" / "PS5TotkBuilder-v0.1.5-linux-x64.AppImage"
 CACHE_DIR = PROJECT_ROOT / ".local" / "builder-downloads"
 APPIMAGETOOL = Path(shutil.which("appimagetool") or (Path.home() / ".local" / "bin" / "appimagetool"))
 APPIMAGETOOL_URL = (
