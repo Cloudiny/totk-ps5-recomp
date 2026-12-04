@@ -719,3 +719,48 @@ def test_choose_shader_scratch_base_avoids_small_tmpfs(
     monkeypatch.setenv("TOTK_SHADER_SCRATCH", str(custom_scratch))
     assert sh_mod.choose_shader_scratch_base(stage_dir) == custom_scratch
     assert custom_scratch.is_dir()
+
+
+def test_ensure_packed_romfs_packs_loose_decrypted_tree_and_caches(tmp_path: Path) -> None:
+    import hashlib
+    import json
+    from builder.pipeline import ensure_packed_romfs
+
+    # 1. Loose decrypted RomFS folder (as dumped by Ryujinx/Yuzu/NxDumpTool)
+    loose = tmp_path / "loose_romfs"
+    samples = {
+        "Pack/ZsDic.pack.zs": b"ZSDIC_SAMPLE_DATA_0123456789",
+        "Shader/Test.bfsha.zs": b"SHADER_PAYLOAD_ABCDEF",
+        "Font/Font.Nin_NX_NVN.bfarc.zs": b"FONT_DATA",
+    }
+    for rel, content in samples.items():
+        p = loose / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(content)
+
+    work = tmp_path / "work"
+    packed = ensure_packed_romfs(loose, work)
+    assert packed != loose
+    romfs_bin = packed / "romfs.bin"
+    index_json = packed / "index.json"
+    assert romfs_bin.is_file()
+    assert index_json.is_file()
+
+    manifest = json.loads(index_json.read_text(encoding="utf-8"))
+    assert manifest["status"] == "pass"
+    raw = romfs_bin.read_bytes()
+    assert manifest["romfs_size"] == len(raw)
+    assert manifest["romfs_sha256"] == hashlib.sha256(raw).hexdigest()
+    assert [e["path"] for e in manifest["files"]] == sorted(samples.keys())
+    for entry in manifest["files"]:
+        sl = raw[entry["offset"] : entry["offset"] + entry["size"]]
+        assert sl == samples[entry["path"]]
+
+    # 2. Second call reuses cached romfs.bin without rewriting
+    mtime_before = romfs_bin.stat().st_mtime_ns
+    packed2 = ensure_packed_romfs(loose, work)
+    assert packed2 == packed
+    assert romfs_bin.stat().st_mtime_ns == mtime_before
+
+    # 3. Already-packed RomFS folder is returned untouched
+    assert ensure_packed_romfs(packed, work) == packed

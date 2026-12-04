@@ -441,6 +441,104 @@ def score_hot_chunks(
     return hot_chunks, ordered_syms
 
 
+def ensure_packed_romfs(romfs_dir: Path | None, work_dir: Path) -> Path | None:
+    """Return a RomFS directory containing romfs.bin + index.json.
+
+    - If `romfs_dir` already has `romfs.bin` and `index.json`, returns it directly.
+    - If `romfs_dir` is a standard decrypted RomFS directory tree (loose files such as
+      `Pack/`, `Shader/`, `Font/`, etc. dumped by Ryujinx/Yuzu/NxDumpTool), packs it into
+      `work_dir/romfs_packed/{romfs.bin, index.json}` (streaming 4 MiB chunks with SHA-256)
+      and caches it across rebuilds using source path + file count + total byte size.
+    """
+    if romfs_dir is None or not romfs_dir.is_dir():
+        return romfs_dir
+    if (romfs_dir / "romfs.bin").is_file() and (romfs_dir / "index.json").is_file():
+        return romfs_dir
+
+    # Collect all loose files sorted by UTF-8 POSIX relative path (matching romfs_index.py order)
+    file_list: list[tuple[str, Path, int]] = []
+    total_size = 0
+    for root, dirs, files in os.walk(romfs_dir):
+        dirs.sort()
+        files.sort()
+        root_p = Path(root)
+        for fn in files:
+            fp = root_p / fn
+            try:
+                st = fp.stat()
+            except OSError:
+                continue
+            rel = fp.relative_to(romfs_dir).as_posix()
+            file_list.append((rel, fp, st.st_size))
+            total_size += st.st_size
+    if not file_list:
+        return romfs_dir
+    file_list.sort(key=lambda item: item[0].encode("utf-8"))
+
+    packed_dir = work_dir / "romfs_packed"
+    packed_bin = packed_dir / "romfs.bin"
+    packed_idx = packed_dir / "index.json"
+    stamp_file = packed_dir / ".pack_stamp.json"
+    expected_stamp = {
+        "source": str(romfs_dir.resolve()),
+        "file_count": len(file_list),
+        "total_size": total_size,
+    }
+    if packed_bin.is_file() and packed_idx.is_file() and stamp_file.is_file():
+        try:
+            if (
+                json.loads(stamp_file.read_text(encoding="utf-8")) == expected_stamp
+                and packed_bin.stat().st_size == total_size
+            ):
+                print(
+                    f"[ps5-totk] Reusing packed RomFS ({len(file_list):,} files, "
+                    f"{total_size / (1024**3):.2f} GiB) -> {packed_dir}"
+                )
+                return packed_dir
+        except Exception:
+            pass
+
+    packed_dir.mkdir(parents=True, exist_ok=True)
+    print(
+        f"[ps5-totk] Packing loose decrypted RomFS ({len(file_list):,} files, "
+        f"{total_size / (1024**3):.2f} GiB) -> {packed_bin}..."
+    )
+    t_pack = time.time()
+    hasher = hashlib.sha256()
+    entries: list[dict[str, object]] = []
+    offset = 0
+    tmp_bin = packed_dir / "romfs.bin.tmp"
+    buf_sz = 4 * 1024 * 1024
+    with tmp_bin.open("wb") as out_f:
+        for i, (rel, fp, sz) in enumerate(file_list, 1):
+            entries.append({"path": rel, "offset": offset, "size": sz})
+            with fp.open("rb") as in_f:
+                while True:
+                    chunk = in_f.read(buf_sz)
+                    if not chunk:
+                        break
+                    out_f.write(chunk)
+                    hasher.update(chunk)
+            offset += sz
+            if i % 50000 == 0 or i == len(file_list):
+                pct = (offset / total_size * 100.0) if total_size else 100.0
+                print(f"  [romfs-pack] {i:,}/{len(file_list):,} files ({pct:5.1f}%)", flush=True)
+    os.replace(tmp_bin, packed_bin)
+    manifest = {
+        "status": "pass",
+        "romfs_size": offset,
+        "romfs_sha256": hasher.hexdigest(),
+        "files": entries,
+    }
+    packed_idx.write_text(json.dumps(manifest), encoding="utf-8")
+    stamp_file.write_text(json.dumps(expected_stamp, indent=2), encoding="utf-8")
+    print(
+        f"[ps5-totk] Packed loose RomFS in {time.time() - t_pack:.1f}s "
+        f"({len(entries):,} files, {offset:,} bytes, sha256={manifest['romfs_sha256'][:12]}...)"
+    )
+    return packed_dir
+
+
 def _python_with_fonttools(paths: KitPaths) -> str:
     """Pick a Python interpreter that can import fontTools (for button_icons.py)."""
     candidates = [str(paths.python_bin), sys.executable, shutil.which("python3") or "python3"]
@@ -919,6 +1017,15 @@ def build_full_ps5_game(
     data_out.mkdir(parents=True, exist_ok=True)
 
     ver_tag, ver_num, patch_txt, hashes = detect_totk_version(paths, exefs_dir)
+    if romfs_dir is not None:
+        romfs_dir = ensure_packed_romfs(romfs_dir, work_dir)
+
+    romfs_sha = ""
+    if romfs_dir is not None and (romfs_dir / "index.json").is_file():
+        try:
+            romfs_sha = json.loads((romfs_dir / "index.json").read_text(encoding="utf-8")).get("romfs_sha256", "")
+        except Exception:
+            romfs_sha = ""
 
     eboot_bin = title_out / "eboot.bin"
     stamp_path = work_dir / ".eboot_stamp.json"
@@ -926,6 +1033,7 @@ def build_full_ps5_game(
         "ver_tag": ver_tag,
         "main_sha256": hashes.get("main", ""),
         "runtime_lib_size": runtime_lib.stat().st_size,
+        "romfs_sha256": romfs_sha,
     }
     reuse_eboot = False
     if eboot_bin.is_file() and eboot_bin.stat().st_size > 100 * 1024 * 1024:
