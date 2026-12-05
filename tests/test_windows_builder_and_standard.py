@@ -1,0 +1,184 @@
+"""Unit tests for Golden Rule / template alignment: Windows Builder, Cancel, Progress & AppDir Hygiene."""
+
+from __future__ import annotations
+
+import os
+import re
+import zipfile
+from pathlib import Path
+import pytest
+
+from builder import APP_NAME, ENV_PREFIX, PORT_SLUG, TITLE_ID, __version__, bundled_sdk
+from builder.build_cancel import CancelRequest
+from builder.progress_detail import detail_from_message
+from scripts import make_appimage, make_windows_builder, prepare_private_wsl_image
+
+
+def test_port_config_metadata_exports() -> None:
+    assert PORT_SLUG == "totk"
+    assert APP_NAME == "PS5TotkBuilder"
+    assert TITLE_ID == "PPSA99199"
+    assert ENV_PREFIX == "TOTK"
+    assert re.fullmatch(r"\d+\.\d+\.\d+", __version__)
+    assert make_appimage.OUT_APPIMAGE.name == f"PS5TotkBuilder-v{__version__}-linux-x64.AppImage"
+    assert make_windows_builder.DEFAULT_OUTPUT.name == f"PS5TotkBuilder-v{__version__}-windows-x64.zip"
+
+
+def test_cancel_request_lifecycle(tmp_path: Path) -> None:
+    req = CancelRequest()
+    assert not req.requested()
+    marker = tmp_path / "cancel.flag"
+    req.bind(marker)
+    assert req.request("keep") is True
+    assert req.request("discard") is False
+    assert req.requested() is True
+    assert marker.read_text(encoding="ascii") == "keep"
+    assert req.finish_build() is False
+
+    req2 = CancelRequest()
+    assert req2.finish_build() is True
+    assert req2.request("discard") is False
+
+
+def test_progress_detail_parses_totk_lines_without_fake_percentages() -> None:
+    assert detail_from_message("[42/429] CC_GEN_HOT /tmp/main_0001.o") == (
+        42,
+        429,
+        "Compiling PS5 objects (42/429)",
+    )
+    assert detail_from_message("  [romfs-pack] 50,000/304,243 files ( 16.4%)") == (
+        50000,
+        304243,
+        "Packing RomFS (50,000/304,243 files)",
+    )
+    assert detail_from_message("gfx_shader: prepare: 18616 of 79171 pairs, 16185 translated, 10092 ms") == (
+        18616,
+        79171,
+        "Translating PS5 shaders (18,616/79,171)",
+    )
+    assert detail_from_message("  [upload] shader-cache.pack:  20% (561.5/2805.9 MiB, 81.4 MiB/s)") == (
+        20,
+        100,
+        "FTP upload shader-cache.pack (20%)",
+    )
+    assert detail_from_message("[detail] 10/20 Custom phase") == (10, 20, "Custom phase")
+    # Indeterminate phases must report total == 0
+    assert detail_from_message("[ps5-totk] lift ExeFS (v143) -> /tmp/gen") == (0, 0, "Lifting ExeFS to C")
+    assert detail_from_message("ordinary info log line") is None
+
+
+def test_appdir_hygiene_rejects_forbidden_files(tmp_path: Path) -> None:
+    clean = tmp_path / "clean"
+    (clean / "builder").mkdir(parents=True)
+    (clean / "builder" / "cli.py").write_text("# ok\n", encoding="utf-8")
+    make_appimage.assert_appdir_clean(clean, check_pycache=True)
+
+    dirty_key = tmp_path / "dirty_key"
+    dirty_key.mkdir()
+    (dirty_key / "prod.keys").write_text("x", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="forbidden filename"):
+        make_appimage.assert_appdir_clean(dirty_key)
+
+    dirty_romfs = tmp_path / "dirty_romfs"
+    (dirty_romfs / "romfs").mkdir(parents=True)
+    with pytest.raises(RuntimeError, match="forbidden dir"):
+        make_appimage.assert_appdir_clean(dirty_romfs)
+
+
+def test_windows_runtime_lock_and_wsl_parameterization() -> None:
+    lines = [
+        line.strip()
+        for line in make_windows_builder.LOCK.read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+    assert len(lines) >= 6
+    for line in lines:
+        digest, url = line.split()
+        assert re.fullmatch(r"[0-9a-f]{64}", digest)
+        assert url.startswith("https://")
+
+    setup = prepare_private_wsl_image.build_factory_setup("totk")
+    assert "totk-builder-factory-v1" in setup
+    assert "totk-builder-image-v2" in setup
+    assert "default=totk" in setup
+
+
+def test_make_windows_builder_cli_validation_and_synthetic_zip(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    blob = make_windows_builder.version_resource(0x0409, {"LegalCopyright": "MIT"})
+    assert APP_NAME.encode("utf-16-le") in blob
+    assert "VS_VERSION_INFO".encode("utf-16-le") in blob
+
+    with pytest.raises(SystemExit):
+        make_windows_builder.main(["--rootfs", "/tmp/only-rootfs.tar"])
+
+    assert "Cloudiny/totk-ps5-recomp" in bundled_sdk.default_sdk_url()
+
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    out_zip = tmp_path / "out" / f"{APP_NAME}-test-windows-x64.zip"
+    lock_entries = []
+    for idx, line in enumerate(make_windows_builder.LOCK.read_text(encoding="utf-8").splitlines()):
+        if not line.strip() or line.strip().startswith("#"):
+            continue
+        _, url = line.split()
+        fname = url.rsplit("/", 1)[-1]
+        zpath = cache / fname
+        with zipfile.ZipFile(zpath, "w") as zf:
+            if fname.startswith("distlib-"):
+                zf.writestr("distlib/w64.exe", b"MZ-SYNTHETIC-STUB")
+                zf.writestr("distlib-0.4.4.dist-info/licenses/LICENSE.txt", b"PSF License\n")
+            else:
+                zf.writestr(f"stub_{idx}.txt", b"ok\n")
+        lock_entries.append((make_appimage._file_sha256(zpath), url))
+
+    fake_lock = tmp_path / "windows_runtime.lock"
+    fake_lock.write_text("\n".join(f"{d} {u}" for d, u in lock_entries) + "\n", encoding="utf-8")
+    monkeypatch.setattr(make_windows_builder, "LOCK", fake_lock)
+    monkeypatch.setattr(
+        make_windows_builder,
+        "brand_launcher",
+        lambda stub, _icon, launcher: launcher.write_bytes(stub),
+    )
+
+    result = make_windows_builder.build(cache, out_zip)
+    assert result == out_zip and out_zip.is_file()
+    sha_file = Path(f"{out_zip}.sha256")
+    assert sha_file.is_file()
+    assert sha_file.read_text(encoding="ascii").startswith(make_appimage._file_sha256(out_zip))
+
+    with zipfile.ZipFile(out_zip) as zf:
+        names = set(zf.namelist())
+    assert f"{APP_NAME}/{APP_NAME}.exe" in names
+    assert f"{APP_NAME}/RUNTIME-NOTICES.txt" in names
+    assert f"{APP_NAME}/distlib-LICENSE.txt" in names
+    assert f"{APP_NAME}/runtime/python314._pth" in names
+    assert f"{APP_NAME}/project/port_config.json" in names
+    assert f"{APP_NAME}/project/builder/gui.py" in names
+    assert f"{APP_NAME}/project/builder/gamebanana.py" in names
+
+
+def test_gui_busy_locking_and_progress_detail_offscreen(monkeypatch: pytest.MonkeyPatch) -> None:
+    os.environ["QT_QPA_PLATFORM"] = "offscreen"
+    from PyQt6.QtWidgets import QApplication
+    import builder.gui as gui_mod
+
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(gui_mod.QTimer, "singleShot", lambda *_a, **_kw: None)
+    win = gui_mod.PS5TotkWindow()
+    assert hasattr(gui_mod, "main")
+    win._set_busy(True, "Building")
+    assert not win.stack.isEnabled()
+    assert not win.btn_build.isEnabled()
+    assert win.btn_cancel.isEnabled()
+    win._on_cmd_line("[100/429] CC_GEN /tmp/main_0001.o\n")
+    assert win.pbar.maximum() == 429
+    assert win.pbar.value() == 100
+    assert "100/429" in win.lbl_progress_detail.text()
+    win._set_busy(False)
+    assert win.stack.isEnabled()
+    assert win.btn_build.isEnabled()
+    assert not win.btn_cancel.isEnabled()
+    win.close()
+    app.processEvents()

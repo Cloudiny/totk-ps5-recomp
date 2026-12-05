@@ -1,0 +1,15 @@
+{
+  "slug": "totk",
+  "title": "Tears of the Kingdom",
+  "app_name": "PS5TotkBuilder",
+  "title_id": "PPSA99199",
+  "upstream_repo": "totk-linux-native-recomp",
+  "data_slug": "totk-ps5",
+  "ini_name": "totk.ini",
+  "runtime_lib": "libtotkrt_ps5.a",
+  "xlate_bin": "totk_xlate",
+  "env_prefix": "TOTK",
+  "c_prefix": "totk",
+  "github_repo": "Cloudiny/totk-ps5-recomp",
+  "flexible_memory_bytes": 754974720
+}

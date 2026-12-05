@@ -174,6 +174,8 @@ I18N: dict[str, dict[str, str]] = {
         "btn_art_dir": "Elegir carpeta",
         "btn_check": "Verificar Kit",
         "btn_ftp_only": "Solo Subir FTP",
+        "btn_cancel": "Cancelar",
+        "status_cancelled": "Cancelado por el usuario",
         "btn_build": "▶  Compilar TOTK PS5",
         "btn_both": "⚡  Compilar + Enviar a PS5",
         "err_no_game_t": "Faltan carpetas del juego",
@@ -274,6 +276,8 @@ I18N: dict[str, dict[str, str]] = {
         "btn_art_dir": "Browse Folder",
         "btn_check": "Verify Kit",
         "btn_ftp_only": "FTP Upload Only",
+        "btn_cancel": "Cancel",
+        "status_cancelled": "Cancelled by user",
         "btn_build": "▶  Build TOTK PS5",
         "btn_both": "⚡  Build + Deploy to PS5",
         "err_no_game_t": "Missing game folders",
@@ -739,17 +743,45 @@ class CommandWorker(QThread):
     def __init__(self, cmd: list[str], parent: QObject | None = None) -> None:
         super().__init__(parent)
         self._cmd = cmd
+        self._proc: subprocess.Popen[str] | None = None
+        self._cancelled = False
+
+    def cancel(self) -> None:
+        self._cancelled = True
+        proc = self._proc
+        if proc is None or proc.poll() is not None:
+            return
+        try:
+            if os.name == "posix":
+                import signal
+
+                os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+            else:
+                proc.terminate()
+        except OSError:
+            pass
 
     def run(self) -> None:
         try:
-            proc = subprocess.Popen(self._cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            popen_kw: dict[str, object] = {
+                "stdout": subprocess.PIPE,
+                "stderr": subprocess.STDOUT,
+                "text": True,
+            }
+            if os.name == "posix":
+                popen_kw["start_new_session"] = True
+            proc = subprocess.Popen(self._cmd, **popen_kw)
+            self._proc = proc
             assert proc.stdout is not None
             for ln in proc.stdout:
                 self.line.emit(ln)
-            self.finished_rc.emit(proc.wait())
+            rc = proc.wait()
+            self.finished_rc.emit(130 if self._cancelled else rc)
         except Exception as exc:
             self.line.emit(f"[err] {exc}\n")
             self.finished_rc.emit(1)
+        finally:
+            self._proc = None
 
 
 class ThumbBatchWorker(QThread):
@@ -1642,6 +1674,11 @@ class PS5TotkWindow(QMainWindow):
         dock_lay.setContentsMargins(28, 12, 28, 14)
         dock_lay.setSpacing(10)
 
+        self.lbl_progress_detail = QLabel("")
+        self.lbl_progress_detail.setStyleSheet(f"font-size: 11.5px; color: {C_MUTED};")
+        self.lbl_progress_detail.setVisible(False)
+        dock_lay.addWidget(self.lbl_progress_detail)
+
         self.pbar = QProgressBar()
         self.pbar.setRange(0, 1)
         self.pbar.setValue(0)
@@ -1665,6 +1702,17 @@ class PS5TotkWindow(QMainWindow):
         self.btn_ftp_only.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_ftp_only.clicked.connect(self._run_ftp_only)
 
+        self.btn_cancel = self._bind_tr(QPushButton(), "btn_cancel")
+        self.btn_cancel.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_cancel.setStyleSheet(
+            f"QPushButton {{ background-color: #2A1620; color: {C_DANGER}; border: 1px solid #5B2335; border-radius: 8px; padding: 8px 14px; font-weight: 700; }}"
+            "QPushButton:hover { background-color: #3D1D2B; }"
+            "QPushButton:disabled { opacity: 0.4; }"
+        )
+        self.btn_cancel.setEnabled(False)
+        self.btn_cancel.setVisible(False)
+        self.btn_cancel.clicked.connect(self._cancel_active_cmd)
+
         self.btn_build = self._bind_tr(QPushButton(), "btn_build")
         self.btn_build.setObjectName("PrimaryEmerald")
         self.btn_build.setMinimumHeight(40)
@@ -1679,6 +1727,7 @@ class PS5TotkWindow(QMainWindow):
 
         btn_bar.addWidget(self.btn_check)
         btn_bar.addWidget(self.btn_ftp_only)
+        btn_bar.addWidget(self.btn_cancel)
         btn_bar.addStretch(1)
         btn_bar.addWidget(self.btn_build)
         btn_bar.addWidget(self.btn_both)
@@ -2797,20 +2846,52 @@ class PS5TotkWindow(QMainWindow):
         self.log_box.ensureCursorVisible()
 
     def _set_busy(self, busy: bool, label: str = "") -> None:
+        self.stack.setEnabled(not busy)
+        self.btn_sb_conn.setEnabled(not busy)
+        self.btn_es.setEnabled(not busy)
+        self.btn_en.setEnabled(not busy)
         for b in self.action_buttons:
             b.setEnabled(not busy)
+        self.btn_cancel.setEnabled(busy)
+        self.btn_cancel.setVisible(busy)
         if busy:
             self.pbar.setRange(0, 0)
+            self.lbl_progress_detail.setText(label)
+            self.lbl_progress_detail.setVisible(bool(label))
             self.lbl_status_dot.setText(f"●  {label}")
             self.lbl_status_dot.setStyleSheet(f"font-size: 12.5px; font-weight: 700; color: {C_GOLD};")
         else:
             self.pbar.setRange(0, 1)
             self.pbar.setValue(0)
+            self.lbl_progress_detail.setText("")
+            self.lbl_progress_detail.setVisible(False)
             if self.ps5_connected:
                 self.lbl_status_dot.setText(f"●  PS5 ({self.ed_ftp_host.text().strip()})")
             else:
                 self.lbl_status_dot.setText(self.tr_key("status_ready"))
             self.lbl_status_dot.setStyleSheet(f"font-size: 12.5px; font-weight: 700; color: {C_ACCENT};")
+
+    def _on_cmd_line(self, text: str) -> None:
+        self.append_log(text)
+        from .progress_detail import detail_from_message
+
+        parsed = detail_from_message(text)
+        if parsed is not None:
+            done, total, desc = parsed
+            if total > 0:
+                self.pbar.setRange(0, total)
+                self.pbar.setValue(done)
+            else:
+                self.pbar.setRange(0, 0)
+            self.lbl_progress_detail.setText(desc)
+            self.lbl_progress_detail.setVisible(True)
+
+    def _cancel_active_cmd(self) -> None:
+        worker = getattr(self, "_cmd_worker", None)
+        if worker is not None and worker.isRunning():
+            self.btn_cancel.setEnabled(False)
+            self.append_log(f"\n[warn] {self.tr_key('status_cancelled')}...\n")
+            worker.cancel()
 
     def build_cli_cmd(self, *, deploy_ftp: bool, deploy_only: bool = False) -> list[str]:
         out_dir = self.ed_out.text().strip() or str(Path.home() / "TOTK-PS5-Out")
@@ -2961,10 +3042,12 @@ class PS5TotkWindow(QMainWindow):
         self.log_box.clear()
         self.append_log(f">>> {label}\n")
         w = CommandWorker(cmd, self)
-        w.line.connect(self.append_log)
+        w.line.connect(self._on_cmd_line)
         w.finished_rc.connect(
             lambda rc: (
-                self.append_log(f"\n{'[ok] Done.' if rc == 0 else f'[err] Failed (exit {rc}).'}\n"),
+                self.append_log(
+                    f"\n{'[ok] Done.' if rc == 0 else ('[warn] Cancelled.' if rc == 130 else f'[err] Failed (exit {rc}).')}\n"
+                ),
                 self._set_busy(False),
                 self._refresh_shader_status(),
             )
@@ -2974,6 +3057,10 @@ class PS5TotkWindow(QMainWindow):
 
 
     def closeEvent(self, ev) -> None:  # noqa: N802
+        worker = getattr(self, "_cmd_worker", None)
+        if worker is not None and worker.isRunning():
+            worker.cancel()
+            worker.wait(2000)
         if self._thumb_worker is not None:
             self._thumb_worker.cancel()
             self._thumb_worker.wait(1500)
@@ -3002,6 +3089,9 @@ def run_gui() -> int:
     win = PS5TotkWindow()
     win.show()
     return app.exec()
+
+
+main = run_gui
 
 
 if __name__ == "__main__":

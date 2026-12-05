@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Package PS5TotkBuilder-v0.1.5-linux-x64.AppImage (modeled after PS5LongshotPlusBuilder).
+"""Package PS5TotkBuilder Linux x64 AppImage (Golden Rule / template standard).
 
 Contains ZERO Nintendo game data or decryption tools:
   - Prebuilt game-free libtotkrt_ps5.a (all TOTK runtime + PS5 backends + Opus)
@@ -22,14 +22,67 @@ import urllib.request
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+import builder  # noqa: E402
+from builder import APP_NAME  # noqa: E402
+
+APP_VERSION = builder.__version__
 TOTK_SRC = Path(os.environ.get("TOTK_UPSTREAM_SRC", str(PROJECT_ROOT.parent / "totk-linux-native-recomp")))
 APPDIR = PROJECT_ROOT / "AppDir"
-OUT_APPIMAGE = PROJECT_ROOT / "out" / "PS5TotkBuilder-v0.1.5-linux-x64.AppImage"
+OUT_APPIMAGE = PROJECT_ROOT / "out" / f"{APP_NAME}-v{APP_VERSION}-linux-x64.AppImage"
 CACHE_DIR = PROJECT_ROOT / ".local" / "builder-downloads"
 APPIMAGETOOL = Path(shutil.which("appimagetool") or (Path.home() / ".local" / "bin" / "appimagetool"))
 APPIMAGETOOL_URL = (
     "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
 )
+
+FORBIDDEN_EXTENSIONS: tuple[str, ...] = (".xci", ".nsp", ".nup", ".nx", ".keys", ".bfarc.zs")
+FORBIDDEN_DIRS: frozenset[str] = frozenset({"romfs", "exefs"})
+FORBIDDEN_FILENAMES: frozenset[str] = frozenset(
+    {"prod.keys", "title.keys", "eboot.bin", "romfs-index.bin", "aoc-index.bin"}
+)
+
+
+def _file_sha256(path: Path, chunk_size: int = 65536) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fp:
+        while chunk := fp.read(chunk_size):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _check_forbidden_relpath(rel_posix: str) -> str | None:
+    parts = [p.lower() for p in Path(rel_posix).parts]
+    for p in parts:
+        if p in FORBIDDEN_DIRS:
+            return f"forbidden directory '{p}' in {rel_posix}"
+    name_lower = Path(rel_posix).name.lower()
+    if name_lower in FORBIDDEN_FILENAMES:
+        return f"forbidden filename '{name_lower}' in {rel_posix}"
+    if any(name_lower.endswith(ext) for ext in FORBIDDEN_EXTENSIONS):
+        return f"forbidden extension in {rel_posix}"
+    return None
+
+
+def assert_appdir_clean(appdir: Path, *, check_pycache: bool = False) -> None:
+    """Abort if any game dump, key file, or decryption tool exists in *appdir*."""
+    for root, dirnames, filenames in os.walk(appdir, followlinks=False):
+        cur = Path(root)
+        for d in dirnames:
+            rel_dir = (cur / d).relative_to(appdir).as_posix()
+            if d.lower() in FORBIDDEN_DIRS:
+                raise RuntimeError(f"AppDir hygiene violation: forbidden dir '{rel_dir}'")
+            if check_pycache and d == "__pycache__":
+                raise RuntimeError(f"AppDir hygiene violation: __pycache__ at '{rel_dir}'")
+        for fname in filenames:
+            rel = (cur / fname).relative_to(appdir).as_posix()
+            reason = _check_forbidden_relpath(rel)
+            if reason is not None:
+                raise RuntimeError(f"AppDir hygiene violation: {reason}")
+            if check_pycache and fname.lower().endswith((".pyc", ".pyo")):
+                raise RuntimeError(f"AppDir hygiene violation: bytecode file '{rel}'")
 
 
 def _ensure_appimagetool() -> Path:
@@ -138,12 +191,14 @@ def stage_appdir() -> Path:
     bundle = app_root / "kit_bundle"
     bundle.mkdir(parents=True)
 
-    # 1. Builder Python package
+    # 1. Builder Python package + port_config.json
     copy_clean_tree(
         PROJECT_ROOT / "builder",
         app_root / "builder",
         ignore_fn=shutil.ignore_patterns("__pycache__", "*.pyc"),
     )
+    if (PROJECT_ROOT / "port_config.json").is_file():
+        shutil.copy2(PROJECT_ROOT / "port_config.json", app_root / "port_config.json")
 
     # 2. Prebuilt game-free PS5 runtime archive
     shutil.copy2(rt_lib, bundle / "libtotkrt_ps5.a")
@@ -298,6 +353,7 @@ def stage_appdir() -> Path:
 
 def build_appimage() -> Path:
     stage_appdir()
+    assert_appdir_clean(APPDIR)
     subprocess.run(["chmod", "-R", "a+rX", str(APPDIR)], check=True)
     OUT_APPIMAGE.parent.mkdir(parents=True, exist_ok=True)
     tool = _ensure_appimagetool()
@@ -311,8 +367,10 @@ def build_appimage() -> Path:
     print(f"[run] {' '.join(cmd)}")
     subprocess.run(cmd, env=env, check=True)
     os.replace(tmp_out, OUT_APPIMAGE)
+    digest = _file_sha256(OUT_APPIMAGE)
+    Path(f"{OUT_APPIMAGE}.sha256").write_text(f"{digest}  {OUT_APPIMAGE.name}\n", encoding="ascii")
     size_mb = OUT_APPIMAGE.stat().st_size / (1024 * 1024)
-    print(f"[ok] Built AppImage: {OUT_APPIMAGE} ({size_mb:.1f} MiB)")
+    print(f"[ok] Built AppImage: {OUT_APPIMAGE} ({size_mb:.1f} MiB, sha256={digest[:16]}...)")
     return OUT_APPIMAGE
 
 
