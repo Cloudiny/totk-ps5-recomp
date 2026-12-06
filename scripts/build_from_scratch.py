@@ -2,7 +2,7 @@
 """100% reproducible fresh-clone bootstrapper for totk-ps5-recomp.
 
 From a clean `git clone`, this single script builds every prerequisite and produces a
-fully self-contained Linux x64 AppImage (`out/PS5TotkBuilder-v0.1.8-linux-x64.AppImage`):
+fully self-contained Linux x64 AppImage (`out/PS5TotkBuilder-v0.1.9-linux-x64.AppImage`):
 
   1. Clones or locates `totk-linux-native-recomp` (`--upstream-dir` / `TOTK_UPSTREAM_SRC`).
   2. Runs `scripts/setup_deps.py` (GPUOpen VMA v3.3.0 + Vulkan/Opus/Zstd headers).
@@ -11,7 +11,7 @@ fully self-contained Linux x64 AppImage (`out/PS5TotkBuilder-v0.1.8-linux-x64.Ap
   4. Compiles `build/xlate_mvprev/{totk_xlate,totk_xlate.id}` (NativeAOT Ryujinx + patches)
      and `build/xlate_mvprev/prep_mvprev` (offline PS5 shader pre-translator harness).
   5. Compiles `build/libtotkrt_ps5.a` (game-free PS5 runtime archive).
-  6. Packages and verifies `out/PS5TotkBuilder-v0.1.8-linux-x64.AppImage` + `SHA256SUMS.txt`.
+  6. Packages and verifies `out/PS5TotkBuilder-v0.1.9-linux-x64.AppImage` + `SHA256SUMS.txt`.
   7. Optionally builds & deploys the game to a PS5 immediately if `--exefs` is provided.
 
 Usage:

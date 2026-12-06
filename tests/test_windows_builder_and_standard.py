@@ -157,6 +157,12 @@ def test_make_windows_builder_cli_validation_and_synthetic_zip(
     assert f"{APP_NAME}/project/port_config.json" in names
     assert f"{APP_NAME}/project/builder/gui.py" in names
     assert f"{APP_NAME}/project/builder/gamebanana.py" in names
+    assert f"{APP_NAME}/project/builder/wsl_backend.py" in names
+    assert f"{APP_NAME}/project/builder/wsl_entry.py" in names
+    assert f"{APP_NAME}/project/builder/wsl_supervisor.py" in names
+    assert f"{APP_NAME}/project/kit_bundle/libtotkrt_ps5.a" in names
+    assert f"{APP_NAME}/project/kit_bundle/linux-tools/totk_xlate" in names
+    assert f"{APP_NAME}/project/kit_bundle/linux-tools/prep_mvprev" in names
 
 
 def test_gui_busy_locking_and_progress_detail_offscreen(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -253,3 +259,31 @@ def test_command_worker_runs_subprocess_cleanly() -> None:
     app.processEvents()
     assert rcs == [0]
     assert any("hello-worker" in ln for ln in lines)
+
+
+def test_wsl_cli_routing_and_path_conversion(monkeypatch: pytest.MonkeyPatch) -> None:
+    from builder.wsl_backend import should_route_cli_via_wsl
+    from builder.wsl_entry import convert_cli_args, convert_win_to_wsl
+    from builder.gui import _extract_builder_cli_args
+
+    assert should_route_cli_via_wsl(["--check"]) is True
+    assert should_route_cli_via_wsl(["--out", "C:\\out", "--exefs", "C:\\exefs"]) is True
+    assert should_route_cli_via_wsl(["--out", "C:\\out", "--download-shaders"]) is True
+    assert should_route_cli_via_wsl(["--out", "C:\\out", "--download-shaders", "--deploy-shaders-only"]) is True
+    assert should_route_cli_via_wsl(["--out", "C:\\out", "--deploy-only", "--deploy-ftp", "192.168.1.2"]) is False
+    assert should_route_cli_via_wsl(["--out", "C:\\out", "--deploy-shaders-only", "--deploy-ftp", "192.168.1.2"]) is False
+    assert should_route_cli_via_wsl(["--show-layout"]) is False
+
+    assert _extract_builder_cli_args(["python.exe", "-P", "-u", "-m", "builder.cli", "--check"]) == ["--check"]
+    assert _extract_builder_cli_args(["python.exe", "-c", "print(1)"]) is None
+
+    converted = convert_cli_args(
+        ["--out", r"C:\Users\me\Out", r"--exefs=D:\Dump\exefs", "--lang", "en-US"],
+        convert_fn=lambda p: "/mnt/" + p[0].lower() + p[2:].replace("\\", "/"),
+    )
+    assert converted == ["--out", "/mnt/c/Users/me/Out", "--exefs=/mnt/d/Dump/exefs", "--lang", "en-US"]
+
+    monkeypatch.setenv("WSL_DISTRO_NAME", "PS5TotkBuilder-v2")
+    assert convert_win_to_wsl(r"\\wsl$\PS5TotkBuilder-v2\home\totk\out") == "/home/totk/out"
+    with pytest.raises(ValueError, match="active WSL distribution"):
+        convert_win_to_wsl(r"\\wsl$\Ubuntu\home\user\out")

@@ -737,6 +737,14 @@ class FnWorker(QThread):
             self.failed.emit(str(exc))
 
 
+def _extract_builder_cli_args(cmd: list[str]) -> list[str] | None:
+    """If `cmd` invokes `python ... -m builder.cli <args>`, return `<args>`, else None."""
+    for i in range(len(cmd) - 1):
+        if cmd[i] == "-m" and cmd[i + 1] == "builder.cli":
+            return list(cmd[i + 2 :])
+    return None
+
+
 class CommandWorker(QThread):
     line = pyqtSignal(str)
     finished_rc = pyqtSignal(int)
@@ -746,9 +754,12 @@ class CommandWorker(QThread):
         self._cmd = cmd
         self._proc: subprocess.Popen[str] | None = None
         self._cancelled = False
+        self._wsl_cancel_req: CancelRequest | None = None
 
     def cancel(self) -> None:
         self._cancelled = True
+        if self._wsl_cancel_req is not None:
+            self._wsl_cancel_req.request("keep")
         proc = self._proc
         if proc is None or proc.poll() is not None:
             return
@@ -765,10 +776,33 @@ class CommandWorker(QThread):
     def run(self) -> None:
         try:
             cmd = list(self._cmd)
-            if os.name == "nt" and cmd and cmd[0].lower().endswith("pythonw.exe"):
-                sibling_py = Path(cmd[0]).with_name("python.exe")
-                if sibling_py.is_file():
-                    cmd[0] = str(sibling_py)
+            if os.name == "nt":
+                cli_args = _extract_builder_cli_args(cmd)
+                if cli_args is not None:
+                    from .wsl_backend import run_cli_in_wsl, should_route_cli_via_wsl
+
+                    if should_route_cli_via_wsl(cli_args):
+                        import tempfile
+                        from .build_cancel import CancelRequest
+
+                        cancel_req = CancelRequest()
+                        self._wsl_cancel_req = cancel_req
+                        if self._cancelled:
+                            self.finished_rc.emit(130)
+                            return
+                        with tempfile.TemporaryDirectory(prefix="totk-wsl-cancel-") as tmp:
+                            sig_path = Path(tmp) / "cancel"
+                            cancel_req.bind(sig_path)
+                            try:
+                                rc = run_cli_in_wsl(cli_args, line_cb=self.line.emit, cancel_file=sig_path)
+                            finally:
+                                cancel_req.unbind()
+                        self.finished_rc.emit(130 if self._cancelled else rc)
+                        return
+                if cmd and cmd[0].lower().endswith("pythonw.exe"):
+                    sibling_py = Path(cmd[0]).with_name("python.exe")
+                    if sibling_py.is_file():
+                        cmd[0] = str(sibling_py)
             popen_kw: dict[str, object] = {
                 "stdout": subprocess.PIPE,
                 "stderr": subprocess.STDOUT,
@@ -790,6 +824,7 @@ class CommandWorker(QThread):
             self.finished_rc.emit(1)
         finally:
             self._proc = None
+            self._wsl_cancel_req = None
 
 
 class ThumbBatchWorker(QThread):

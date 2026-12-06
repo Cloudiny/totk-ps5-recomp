@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import io
+import os
 import re
 import shutil
 import struct
@@ -208,6 +209,102 @@ def _resolve_icon_path() -> Path:
     raise FileNotFoundError("Builder icon not found at builder/assets/builder-icon.png or assets/sce_sys/icon0.png")
 
 
+def _stage_totk_kit_bundle(dst: Path) -> None:
+    """Stage TOTK's game-free `kit_bundle/` (prebuilt runtime, lifter, headers, Linux xlate tools).
+
+    Mirrors `scripts/make_appimage.py` (excluding `ps5-kit`, which `builder/bundled_sdk.py`
+    extracts from `ps5-kit-v1.tar.zst` or auto-downloads inside WSL2 on first launch).
+    """
+    from builder.pipeline import INSTALL_SIDE
+
+    rt_lib = ROOT / "build" / "libtotkrt_ps5.a"
+    if not rt_lib.is_file():
+        raise FileNotFoundError(
+            f"Missing prebuilt PS5 runtime archive {rt_lib}. "
+            "Run `python3 -m builder.cli --build-runtime-lib` before packaging the Windows Builder."
+        )
+    totk_src = Path(os.environ.get("TOTK_UPSTREAM_SRC", str(ROOT.parent / "totk-linux-native-recomp")))
+    if not (totk_src / "recomp").is_dir():
+        raise FileNotFoundError(
+            f"Missing upstream TOTK source at {totk_src} (set TOTK_UPSTREAM_SRC if located elsewhere)."
+        )
+
+    ignore = shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo", "*~")
+    bundle = dst / "kit_bundle"
+    bundle.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(rt_lib, bundle / "libtotkrt_ps5.a")
+
+    for src_d, dst_d in (
+        (ROOT / "third_party" / "ps5_compat_inc", bundle / "ps5_compat_inc"),
+        (ROOT / "third_party" / "vma", bundle / "vma"),
+        (ROOT / "third_party" / "vk_headers", bundle / "vk_headers"),
+        (ROOT / "assets" / "sce_sys", bundle / "sce_sys"),
+    ):
+        if src_d.is_dir():
+            shutil.copytree(src_d, dst_d, symlinks=False, ignore=ignore)
+
+    (bundle / "ps5").mkdir(parents=True, exist_ok=True)
+    if (ROOT / "ps5" / "ps5-totk.ld").is_file():
+        shutil.copy2(ROOT / "ps5" / "ps5-totk.ld", bundle / "ps5" / "ps5-totk.ld")
+
+    # Prebuilt Linux host shader translator tools (game-free native ELFs run inside WSL2)
+    xlate_dir = ROOT / "build" / "xlate_mvprev"
+    req_xlate = ("prep_mvprev", "totk_xlate", "totk_xlate.id")
+    missing_xlate = [b for b in req_xlate if not (xlate_dir / b).is_file()]
+    if missing_xlate:
+        raise FileNotFoundError(
+            f"Missing shader pre-translation tools in {xlate_dir}: {', '.join(missing_xlate)}. "
+            "Run `python3 scripts/build_from_scratch.py` to compile them before packaging."
+        )
+    lt_dst = bundle / "linux-tools"
+    lt_dst.mkdir(parents=True, exist_ok=True)
+    for bname in req_xlate:
+        shutil.copy2(xlate_dir / bname, lt_dst / bname)
+
+    # TOTK lifter (recomp/), minimal decrypted-files tools/, and runtime headers + INSTALL_SIDE .c
+    totk_dst = bundle / "totk-src"
+    shutil.copytree(totk_src / "recomp", totk_dst / "recomp", symlinks=False, ignore=ignore)
+    tools_dst = totk_dst / "tools"
+    tools_dst.mkdir(parents=True, exist_ok=True)
+    for tname in (
+        "button_icons.py",
+        "check_content.py",
+        "hostmem.py",
+        "make_romfs_patches.py",
+        "pack_shader_cache.py",
+        "prepare_shaders.py",
+        "romfs_index.py",
+        "shader_census.py",
+        "shader_list.py",
+        "ultrawide_layout.py",
+    ):
+        src_t = totk_src / "tools" / tname
+        if src_t.is_file():
+            shutil.copy2(src_t, tools_dst / tname)
+    if (totk_src / "tools" / "data").is_dir():
+        shutil.copytree(totk_src / "tools" / "data", tools_dst / "data", symlinks=False, ignore=ignore)
+    else:
+        (tools_dst / "data").mkdir(parents=True, exist_ok=True)
+    bundled_tsv = tools_dst / "data" / "shader_list.tsv"
+    if not (bundled_tsv.is_file() and bundled_tsv.stat().st_size > 1_000_000):
+        from builder.shaders import default_shader_list_cache_path
+
+        cached_tsv = default_shader_list_cache_path()
+        if cached_tsv.is_file() and cached_tsv.stat().st_size > 1_000_000:
+            shutil.copy2(cached_tsv, bundled_tsv)
+
+    rt_dst = totk_dst / "runtime"
+    rt_dst.mkdir(parents=True, exist_ok=True)
+    for p in (totk_src / "runtime").rglob("*"):
+        if not p.is_file():
+            continue
+        rel = p.relative_to(totk_src / "runtime")
+        if p.suffix in (".h", ".inc") or (len(rel.parts) == 1 and p.name in INSTALL_SIDE):
+            dst_p = rt_dst / rel
+            dst_p.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(p, dst_p)
+
+
 def stage_windows_project(dst: Path) -> Path:
     """Stage clean, game-free TOTK PS5 project files for the portable Windows Builder."""
     if dst.exists():
@@ -222,6 +319,7 @@ def stage_windows_project(dst: Path) -> Path:
         src_f = ROOT / rel_file
         if src_f.is_file():
             shutil.copy2(src_f, dst / rel_file)
+    _stage_totk_kit_bundle(dst)
     assert_appdir_clean(dst, check_pycache=True)
     return dst
 

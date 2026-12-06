@@ -121,9 +121,17 @@ def default_kit_paths(project_root: Path | None = None) -> KitPaths:
     root = (project_root or Path(__file__).resolve().parent.parent).resolve()
     appdir_kit = root / "kit_bundle"
     if appdir_kit.is_dir():
+        env_sdk = os.environ.get("TOTK_PS5_SDK_SRC", "").strip()
+        bundled_sdk_dir = appdir_kit / "ps5-kit"
+        if env_sdk:
+            kit_root = Path(env_sdk).expanduser().resolve()
+        elif bundled_sdk_dir.is_dir():
+            kit_root = bundled_sdk_dir
+        else:
+            kit_root = bundled_sdk_dir
         return KitPaths(
             project_root=root,
-            kit_root=appdir_kit / "ps5-kit",
+            kit_root=kit_root,
             totk_src_root=appdir_kit / "totk-src",
             ps5_src_root=appdir_kit,
             compat_inc=appdir_kit / "ps5_compat_inc",

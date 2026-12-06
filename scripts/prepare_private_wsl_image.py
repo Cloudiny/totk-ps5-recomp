@@ -41,7 +41,7 @@ export DEBIAN_FRONTEND=noninteractive
 export LC_ALL=C.UTF-8
 printf '%s\\n' '{user}-builder-factory-v1' > /etc/{user}-builder-factory
 apt-get update
-apt-get install -y --no-install-recommends build-essential python3 python3-pil python3-pip python3-pytest python3-pyqt6 libvulkan-dev libx11-dev glslang-tools spirv-tools zstd libzstd-dev dotnet-runtime-10.0 ca-certificates curl git file pkg-config unzip
+apt-get install -y --no-install-recommends build-essential python3 python3-pil python3-pip python3-capstone python3-lz4 python3-zstandard python3-numpy python3-fonttools ninja-build libvulkan-dev zstd libzstd-dev ca-certificates curl git file pkg-config unzip
 wheel=backports_zstd-1.8.0-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl
 curl -fL --retry 3 "https://files.pythonhosted.org/packages/3f/08/a9d59fb9e20215ede0c8ea4d729373dc0592aee45776cdd86c92c3c6242c/$wheel" -o "/tmp/$wheel"
 printf '%s  %s\\n' f9e9aa28a44db1897fb637f037175566f3b75890d4bae6cae7ba34f1df1e0804 "/tmp/$wheel" | sha256sum -c -
@@ -50,43 +50,14 @@ rm -f "/tmp/$wheel"
 if ! id '{user}' >/dev/null 2>&1; then useradd -m -s /bin/bash '{user}'; fi
 printf '[boot]\\nsystemd=false\\n[automount]\\nenabled=true\\n[user]\\ndefault={user}\\n' > /etc/wsl.conf
 printf '%s\\n' '{user}-builder-image-v2' > /etc/{user}-builder-image
-for tool in gcc g++ tar zstd glslangValidator spirv-val spirv-opt dotnet; do command -v "$tool"; done
-vk_version=v1.4.321
-vk_commit=2cd90f9d20df57eac214c148f3aed885372ddcfe
-vk_checkout=$(mktemp -d /tmp/ps5-vulkan.XXXXXX)
-git clone --depth 1 --branch "$vk_version" https://github.com/KhronosGroup/Vulkan-Headers.git "$vk_checkout"
-[ "$(git -C "$vk_checkout" rev-parse HEAD)" = "$vk_commit" ]
-mkdir -p /usr/local/include
-cp -a "$vk_checkout/include/vulkan" /usr/local/include/
-cp -a "$vk_checkout/include/vk_video" /usr/local/include/
-vk_docs=/usr/local/share/doc/ps5-vulkan-headers
-mkdir -p "$vk_docs"
-for item in LICENSE.md LICENSE LICENSE.txt LICENSES; do
-    if [ -e "$vk_checkout/$item" ]; then cp -a "$vk_checkout/$item" "$vk_docs/"; fi
-done
-printf '%s\\n%s\\n' "$vk_version" "$vk_commit" > "$vk_docs/VERSION"
-rm -rf "$vk_checkout"
-cc -Werror -fsyntax-only -x c -I/usr/local/include - <<'VULKAN_TEST'
-#define VK_USE_PLATFORM_XLIB_KHR 1
-#include <vulkan/vulkan.h>
-int main(void) {{
-    VkPhysicalDeviceLineRasterizationFeaturesKHR line = {{
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LINE_RASTERIZATION_FEATURES_KHR
-    }};
-    VkPhysicalDeviceIndexTypeUint8FeaturesKHR index = {{
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_INDEX_TYPE_UINT8_FEATURES_KHR
-    }};
-    const char *ext = VK_KHR_LINE_RASTERIZATION_EXTENSION_NAME;
-    (void)line; (void)index; (void)ext;
-    return 0;
-}}
-VULKAN_TEST
-python3 -c 'from PIL import Image; from backports import zstd; print("Python Pillow and Zstandard OK")'
-dotnet --list-runtimes | grep '^Microsoft.NETCore.App 10\\.'
-glslangValidator --version
+for tool in gcc g++ tar zstd ninja python3; do command -v "$tool"; done
+python3 -c 'import capstone, lz4, zstandard, numpy, fontTools; from PIL import Image; from backports import zstd; print("TOTK WSL2 Python deps OK")'
 apt-get clean
 rm -rf /var/lib/apt/lists/*
 """
+
+
+FACTORY_SETUP = build_factory_setup()
 
 
 def decode(raw: bytes) -> str:
