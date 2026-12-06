@@ -197,7 +197,48 @@ def prepare_ps5_override(src: Path, rel: Path) -> Path:
                 '    ImGui::End();\n'
                 '    ImGui::PopStyleColor(1);\n'
                 '    ImGui::PopStyleVar(2);\n'
+                '}\n'
+                'static uint64_t g_ps5_boot_toast_start_ns = 0;\n'
+                'static bool g_ps5_boot_toast_done = false;\n'
+                'static bool ps5_boot_toast_active(void) {\n'
+                '    if (g_ps5_boot_toast_done) return false;\n'
+                '    uint64_t now = plat_now_ns();\n'
+                '    if (g_ps5_boot_toast_start_ns == 0 && now > 0) g_ps5_boot_toast_start_ns = now;\n'
+                '    if (g_ps5_boot_toast_start_ns == 0) return true;\n'
+                '    uint64_t elapsed = now >= g_ps5_boot_toast_start_ns ? (now - g_ps5_boot_toast_start_ns) : 0;\n'
+                '    if (elapsed >= 4500000000ull) {\n'
+                '        g_ps5_boot_toast_done = true;\n'
+                '        return false;\n'
+                '    }\n'
+                '    return true;\n'
+                '}\n'
+                'static void ps5_boot_toast_draw(uint32_t w, uint32_t h, float scale) {\n'
+                '    if (!ps5_boot_toast_active()) return;\n'
+                '    uint64_t now = plat_now_ns();\n'
+                '    uint64_t elapsed = now >= g_ps5_boot_toast_start_ns ? (now - g_ps5_boot_toast_start_ns) : 0;\n'
+                '    float a = 1.0f;\n'
+                '    if (elapsed > 3500000000ull) {\n'
+                '        float t = (float)(elapsed - 3500000000ull) / 1000000000.0f;\n'
+                '        a = t >= 1.0f ? 0.0f : (1.0f - t);\n'
+                '    }\n'
+                '    if (a <= 0.01f) return;\n'
+                '    const char *label = "PS5 PORT // GITHUB.COM/CLOUDINY";\n'
+                '    ImDrawList *dl = ImGui::GetForegroundDrawList();\n'
+                '    ImFont *font = ImGui::GetFont();\n'
+                '    float size = ImGui::GetFontSize() * 0.85f;\n'
+                '    float pad_x = 12.0f * scale, pad_y = 6.0f * scale, margin = 16.0f * scale;\n'
+                '    ImVec2 sz = font->CalcTextSizeA(size, FLT_MAX, 0, label);\n'
+                '    float bw = sz.x + 2.0f * pad_x, bh = sz.y + 2.0f * pad_y;\n'
+                '    ImVec2 p((float)w - bw - margin, (float)h - bh - margin);\n'
+                '    ImVec2 q(p.x + bw, p.y + bh);\n'
+                '    dl->AddRectFilled(p, q, IM_COL32(14, 18, 22, (int)(190.0f * a)), 6.0f * scale);\n'
+                '    dl->AddRect(p, q, IM_COL32(237, 194, 84, (int)(140.0f * a)), 6.0f * scale, 0, 1.0f * scale);\n'
+                '    dl->AddText(font, size, ImVec2(p.x + pad_x, p.y + pad_y), IM_COL32(235, 232, 220, (int)(235.0f * a)), label);\n'
                 '}',
+            ),
+            (
+                '    ImGui::TextDisabled("%s", version);',
+                '    ImGui::TextDisabled("%s", version);\n    ImGui::TextDisabled("github.com/Cloudiny");',
             ),
             (
                 'snprintf(label, sizeof label, "  %s  ###tab%d", menu_text(kTabNames[k]), k);',
@@ -209,11 +250,11 @@ def prepare_ps5_override(src: Path, rel: Path) -> Path:
             ),
             (
                 '        } else if (!g_perf_mode && !toast_live()) {',
-                '        } else if (!g_perf_mode && !toast_live() && !ps5_trophies_toast_active()) {',
+                '        } else if (!g_perf_mode && !toast_live() && !ps5_trophies_toast_active() && !ps5_boot_toast_active()) {',
             ),
             (
                 '    toast_draw(t, scale);\n    ImGui::Render();',
-                '    toast_draw(t, scale);\n    ps5_trophies_draw_banner(t->width, t->height, scale);\n    ImGui::Render();',
+                '    toast_draw(t, scale);\n    ps5_trophies_draw_banner(t->width, t->height, scale);\n    if (!open) ps5_boot_toast_draw(t->width, t->height, scale);\n    ImGui::Render();',
             ),
         ]
         for old, new in repls:
