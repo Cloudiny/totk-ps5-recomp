@@ -182,3 +182,74 @@ def test_gui_busy_locking_and_progress_detail_offscreen(monkeypatch: pytest.Monk
     assert not win.btn_cancel.isEnabled()
     win.close()
     app.processEvents()
+
+
+def test_no_undefined_names_in_builder_and_scripts() -> None:
+    import ast
+    import builtins
+
+    allowed = set(dir(builtins)) | {"__file__", "__name__", "__doc__", "__package__", "__spec__", "__all__"}
+    root = Path(__file__).resolve().parent.parent
+    errors: list[str] = []
+    for sub in ("builder", "scripts"):
+        for py in sorted((root / sub).glob("*.py")):
+            tree = ast.parse(py.read_text(encoding="utf-8"), filename=str(py))
+            defined = set(allowed)
+            annotations: set[ast.AST] = set()
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    defined.add(node.name)
+                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        if node.returns:
+                            annotations.update(ast.walk(node.returns))
+                        for a in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs):
+                            defined.add(a.arg)
+                            if a.annotation:
+                                annotations.update(ast.walk(a.annotation))
+                        if node.args.vararg:
+                            defined.add(node.args.vararg.arg)
+                            if node.args.vararg.annotation:
+                                annotations.update(ast.walk(node.args.vararg.annotation))
+                        if node.args.kwarg:
+                            defined.add(node.args.kwarg.arg)
+                            if node.args.kwarg.annotation:
+                                annotations.update(ast.walk(node.args.kwarg.annotation))
+                elif isinstance(node, ast.AnnAssign) and node.annotation:
+                    annotations.update(ast.walk(node.annotation))
+                elif isinstance(node, ast.Import):
+                    for alias in node.names:
+                        defined.add(alias.asname or alias.name.split(".")[0])
+                elif isinstance(node, ast.ImportFrom):
+                    for alias in node.names:
+                        defined.add(alias.asname or alias.name)
+                elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+                    defined.add(node.id)
+                elif isinstance(node, ast.ExceptHandler) and node.name:
+                    defined.add(node.name)
+                elif isinstance(node, ast.arg):
+                    defined.add(node.arg)
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node not in annotations:
+                    if node.id not in defined:
+                        errors.append(f"{py.relative_to(root)}:{node.lineno}: undefined name '{node.id}'")
+    assert not errors, "Undefined names detected:\n" + "\n".join(errors)
+
+
+def test_command_worker_runs_subprocess_cleanly() -> None:
+    import sys
+
+    os.environ["QT_QPA_PLATFORM"] = "offscreen"
+    from PyQt6.QtWidgets import QApplication
+    import builder.gui as gui_mod
+
+    app = QApplication.instance() or QApplication([])
+    lines: list[str] = []
+    rcs: list[int] = []
+    worker = gui_mod.CommandWorker([sys.executable, "-c", "print('hello-worker')"])
+    worker.line.connect(lines.append)
+    worker.finished_rc.connect(rcs.append)
+    worker.start()
+    assert worker.wait(5000)
+    app.processEvents()
+    assert rcs == [0]
+    assert any("hello-worker" in ln for ln in lines)

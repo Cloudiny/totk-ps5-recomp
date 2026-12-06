@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 import subprocess
 import sys
 import webbrowser
@@ -763,6 +764,11 @@ class CommandWorker(QThread):
 
     def run(self) -> None:
         try:
+            cmd = list(self._cmd)
+            if os.name == "nt" and cmd and cmd[0].lower().endswith("pythonw.exe"):
+                sibling_py = Path(cmd[0]).with_name("python.exe")
+                if sibling_py.is_file():
+                    cmd[0] = str(sibling_py)
             popen_kw: dict[str, object] = {
                 "stdout": subprocess.PIPE,
                 "stderr": subprocess.STDOUT,
@@ -770,7 +776,9 @@ class CommandWorker(QThread):
             }
             if os.name == "posix":
                 popen_kw["start_new_session"] = True
-            proc = subprocess.Popen(self._cmd, **popen_kw)
+            elif os.name == "nt" and hasattr(subprocess, "CREATE_NO_WINDOW"):
+                popen_kw["creationflags"] = subprocess.CREATE_NO_WINDOW
+            proc = subprocess.Popen(cmd, **popen_kw)
             self._proc = proc
             assert proc.stdout is not None
             for ln in proc.stdout:
