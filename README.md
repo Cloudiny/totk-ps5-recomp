@@ -192,4 +192,5 @@ env -i PATH=/usr/bin:/bin HOME=/tmp ./out/PS5TotkBuilder-v0.1.9-linux-x64.AppIma
 - **PS5 Homebrew Toolchain & Mesa RADV PS5:** `PS5_Vulkan`, `PS5_Longshot_Plus`, OpenOrbis & `ps5-payload-sdk` contributors.
 - **AMD FidelityFX SDK 1.1.4 (FSR 3.1.5):** Advanced Micro Devices, Inc. (MIT).
 - **License:** Released under the **MIT License** — see [LICENSE](LICENSE).
+- **Author Attribution & Legal Notices:** The brief PS5 startup boot toast (`PS5 PORT // GITHUB.COM/CLOUDINY`), the in-game Options Menu subtitle (`github.com/Cloudiny`), and the Desktop Builder repository attribution are designated as *Appropriate Legal Notices* ([NOTICE](NOTICE)) and must be preserved in redistributed, repackaged, or modified builds.
 - **Legal notice & attributions:** see [NOTICE](NOTICE) — zero Nintendo data, ROMs, or decryption tools included; bring your own legally dumped decrypted folders.
