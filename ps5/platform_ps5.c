@@ -2079,9 +2079,123 @@ size_t plat_getenv(const char *name, char *out, size_t cap) {
 
 const char *plat_ui_language(void) { return "en-US"; }
 const char *plat_user_locale(void) { return "en-US"; }
+
+extern const char *cfg_get(const char *name) __attribute__((weak));
+
+static int ps5_decode_bfttf_to_ttf(const char *bfttf_path, const char *ttf_out) {
+    if (plat_file_exists(ttf_out)) return 1;
+    FILE *in = fopen(bfttf_path, "rb");
+    if (!in) return 0;
+    fseek(in, 0, SEEK_END);
+    long len = ftell(in);
+    fseek(in, 0, SEEK_SET);
+    if (len < 12 || len > (64 << 20)) { fclose(in); return 0; }
+    uint8_t *buf = (uint8_t *)malloc((size_t)len);
+    if (!buf) { fclose(in); return 0; }
+    size_t got = fread(buf, 1, (size_t)len, in);
+    fclose(in);
+    if (got != (size_t)len) { free(buf); return 0; }
+    uint32_t w0 = ((uint32_t)buf[0] << 24) | ((uint32_t)buf[1] << 16) | ((uint32_t)buf[2] << 8) | buf[3];
+    uint32_t w1 = ((uint32_t)buf[4] << 24) | ((uint32_t)buf[5] << 16) | ((uint32_t)buf[6] << 8) | buf[7];
+    uint32_t key = w0 ^ 0x7f9a0218u;
+    uint32_t dec_sz = w1 ^ key;
+    if ((uint64_t)dec_sz + 8 != (uint64_t)len) { free(buf); return 0; }
+    for (long i = 8; i < len; i++) {
+        buf[i] ^= (uint8_t)(key >> (24 - 8 * (i & 3)));
+    }
+    if (memcmp(buf + 8, "\0\1\0\0", 4) && memcmp(buf + 8, "OTTO", 4)) {
+        free(buf);
+        return 0;
+    }
+    FILE *out = fopen(ttf_out, "wb");
+    if (!out) { free(buf); return 0; }
+    size_t wrote = fwrite(buf + 8, 1, (size_t)dec_sz, out);
+    fclose(out);
+    free(buf);
+    if (wrote != (size_t)dec_sz) {
+        remove(ttf_out);
+        return 0;
+    }
+    return 1;
+}
+
 int plat_font_path(const char *lang, char *out, size_t cap) {
-    (void)lang;
-    if (out && cap) out[0] = '\0';
+    if (!out || !cap) return 0;
+    out[0] = '\0';
+    if (!lang || !*lang) return 0;
+
+    const char *dirs[2];
+    int ndirs = 0;
+    const char *env_dir = cfg_get ? cfg_get("TOTK_SHARED_FONTS") : NULL;
+    char default_dir[320];
+    snprintf(default_dir, sizeof(default_dir), "%s/shared-fonts", totk_ps5_data_root());
+    if (env_dir && *env_dir) dirs[ndirs++] = env_dir;
+    dirs[ndirs++] = default_dir;
+
+    const char *ttf_cands[6] = {NULL};
+    const char *bfttf_cands[4] = {NULL};
+    const char *tag = NULL;
+
+    if (!strncmp(lang, "zh-Hans", 7) || !strncmp(lang, "zh-CN", 5)) {
+        tag = "zh_Hans";
+        ttf_cands[0] = "1-chinese-simplified.ttf";
+        ttf_cands[1] = "1-chinese-simplified.otf";
+        ttf_cands[2] = "FontChineseSimplified.ttf";
+        ttf_cands[3] = "NotoSansSC-Regular.ttf";
+        ttf_cands[4] = "cjk.ttf";
+        bfttf_cands[0] = "1-chinese-simplified.bfttf";
+        bfttf_cands[1] = "nintendo_udsg-r_org_zh-cn_003.bfttf";
+    } else if (!strncmp(lang, "zh-Hant", 7) || !strncmp(lang, "zh-TW", 5)) {
+        tag = "zh_Hant";
+        ttf_cands[0] = "3-chinese-traditional.ttf";
+        ttf_cands[1] = "3-chinese-traditional.otf";
+        ttf_cands[2] = "FontChineseTraditional.ttf";
+        ttf_cands[3] = "NotoSansTC-Regular.ttf";
+        ttf_cands[4] = "cjk.ttf";
+        bfttf_cands[0] = "3-chinese-traditional.bfttf";
+        bfttf_cands[1] = "nintendo_udjxh-db_zh-tw_003.bfttf";
+    } else if (!strncmp(lang, "ko", 2)) {
+        tag = "ko";
+        ttf_cands[0] = "4-korean.ttf";
+        ttf_cands[1] = "4-korean.otf";
+        ttf_cands[2] = "FontKorean.ttf";
+        bfttf_cands[0] = "4-korean.bfttf";
+        bfttf_cands[1] = "nintendo_udsg-r_ko_003.bfttf";
+    } else if (!strncmp(lang, "ja", 2)) {
+        tag = "ja";
+        ttf_cands[0] = "0-standard.ttf";
+        ttf_cands[1] = "0-standard.otf";
+        ttf_cands[2] = "FontStandard.ttf";
+        bfttf_cands[0] = "0-standard.bfttf";
+        bfttf_cands[1] = "nintendo_udsg-r_std_003.bfttf";
+    } else {
+        return 0;
+    }
+
+    char cand[512];
+    for (int d = 0; d < ndirs; d++) {
+        for (int i = 0; ttf_cands[i]; i++) {
+            snprintf(cand, sizeof(cand), "%s/%s", dirs[d], ttf_cands[i]);
+            if (plat_file_exists(cand)) {
+                int n = snprintf(out, cap, "%s", cand);
+                return n > 0 && (size_t)n < cap;
+            }
+        }
+    }
+    char tmp_dir[320];
+    if (tag && plat_temp_dir(tmp_dir, sizeof(tmp_dir))) {
+        char decoded[512];
+        snprintf(decoded, sizeof(decoded), "%s/menu_%s.ttf", tmp_dir, tag);
+        for (int d = 0; d < ndirs; d++) {
+            for (int i = 0; bfttf_cands[i]; i++) {
+                snprintf(cand, sizeof(cand), "%s/%s", dirs[d], bfttf_cands[i]);
+                if (plat_file_exists(cand) && ps5_decode_bfttf_to_ttf(cand, decoded)) {
+                    int n = snprintf(out, cap, "%s", decoded);
+                    return n > 0 && (size_t)n < cap;
+                }
+            }
+        }
+    }
     return 0;
 }
 

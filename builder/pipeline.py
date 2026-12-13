@@ -171,6 +171,15 @@ def prepare_thread_count(cpus: int | None = None, asked: int = 0) -> int:
     return min(64, max(half, t))
 
 
+def _copy_file_safe(src: Path, dst: Path) -> None:
+    """Copy file bytes without failing on WSL2 DrvFs / FAT / SMB metadata permission errors."""
+    shutil.copyfile(src, dst)
+    try:
+        shutil.copystat(src, dst)
+    except OSError:
+        pass
+
+
 def run_cmd(cmd: list[str], what: str, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
     print(f"[ps5-totk] {what}")
     res = subprocess.run(cmd, cwd=str(cwd) if cwd else None, capture_output=True, text=True)
@@ -623,7 +632,7 @@ def pretranslate_ps5_shaders(
             if cand.is_file():
                 dst = sc_out / "shader-cache.pack"
                 if dst.resolve() != cand.resolve():
-                    shutil.copy2(cand, dst)
+                    _copy_file_safe(cand, dst)
                 print(f"[ps5-totk] Bundled PS5 shader-cache.pack ({cand.stat().st_size / (1024**2):.1f} MiB)")
                 break
         id_file = shader_src_dir / "totk_xlate.id"
@@ -631,13 +640,13 @@ def pretranslate_ps5_shaders(
             xlate_id = id_file.read_text(encoding="utf-8").strip() or xlate_id
             dst_id = data_out / "totk_xlate.id"
             if dst_id.resolve() != id_file.resolve():
-                shutil.copy2(id_file, dst_id)
+                _copy_file_safe(id_file, dst_id)
         for fname in ("shader-prepared.bin", "shader-programs.bin", "shader-answers.bin"):
             src = shader_src_dir / fname
             if src.is_file():
                 dst = data_out / fname
                 if dst.resolve() != src.resolve():
-                    shutil.copy2(src, dst)
+                    _copy_file_safe(src, dst)
                 print(f"[ps5-totk] Bundled shader file: {fname} ({src.stat().st_size / (1024**2):.2f} MiB)")
 
     if (sc_out / "shader-cache.pack").is_file() and (data_out / "shader-prepared.bin").is_file():
@@ -683,7 +692,7 @@ def pretranslate_ps5_shaders(
         if src_b.is_file():
             dst_b = stage_dir / bin_name
             if not dst_b.exists():
-                shutil.copy2(src_b, dst_b)
+                _copy_file_safe(src_b, dst_b)
 
     from .shaders import build_seed_answers_from_programs, download_shader_list, resolve_shader_list
 
@@ -777,7 +786,7 @@ def pretranslate_ps5_shaders(
     ) as fast_sc_str:
         fast_sc_dir = Path(fast_sc_str)
         if existing_pack.is_file():
-            shutil.copy2(existing_pack, fast_sc_dir / "shader-cache.pack")
+            _copy_file_safe(existing_pack, fast_sc_dir / "shader-cache.pack")
 
         if prep_mvprev:
             env["TOTK_XLATE"] = str(stage_dir / "totk_xlate")
@@ -810,11 +819,11 @@ def pretranslate_ps5_shaders(
         )
         packed_src = fast_sc_dir / "shader-cache.pack"
         if packed_src.is_file():
-            shutil.copy2(packed_src, sc_out / "shader-cache.pack")
+            _copy_file_safe(packed_src, sc_out / "shader-cache.pack")
     for fname in ("shader-prepared.bin", "shader-programs.bin", "shader-answers.bin", "totk_xlate.id"):
         src = stage_dir / fname
         if src.is_file():
-            shutil.copy2(src, data_out / fname)
+            _copy_file_safe(src, data_out / fname)
     if (data_out / "totk_xlate.id").is_file():
         xlate_id = (data_out / "totk_xlate.id").read_text(encoding="utf-8").strip() or xlate_id
     return xlate_id
@@ -833,7 +842,7 @@ def stage_game_payload(
         if src.is_file():
             dst = exefs_out / fname
             if not (dst.is_file() and dst.stat().st_size == src.stat().st_size):
-                shutil.copy2(src, dst)
+                _copy_file_safe(src, dst)
 
     staged_romfs: Path | None = None
     if romfs_dir and (romfs_dir / "romfs.bin").is_file():
@@ -856,7 +865,7 @@ def stage_game_payload(
                 try:
                     os.symlink(src_romfs, dst_romfs)
                 except OSError:
-                    shutil.copy2(src_romfs, dst_romfs)
+                    _copy_file_safe(src_romfs, dst_romfs)
         staged_romfs = dst_romfs
     return exefs_out, staged_romfs
 
@@ -959,6 +968,8 @@ def write_ps5_totk_ini(
         "\n"
         "[language]\n"
         f"lang = {lang}\n"
+        + ("menu_lang = zh-Hans\n" if lang in ("zh-Hans", "zh-CN") else "")
+        + "# shared_fonts = /data/totk-ps5/shared-fonts\n"
         "\n"
         "[performance]\n"
         f"replay_async = {replay_async}\n"
@@ -989,7 +1000,7 @@ def stage_ps5_sce_sys(paths: KitPaths, sce_sys_out: Path, art_dir: Path | None =
         elif (paths.assets_sce_sys / fname).is_file():
             src = paths.assets_sce_sys / fname
         if src is not None:
-            shutil.copy2(src, sce_sys_out / fname)
+            _copy_file_safe(src, sce_sys_out / fname)
             staged.append(fname)
     return staged
 
@@ -1331,13 +1342,13 @@ def build_full_ps5_game(
     sce_mod_out = title_out / "sce_module"
     sce_sys_out = title_out / "sce_sys"
     sce_mod_out.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(paths.kit / "title" / "sce_module" / "libc.prx", sce_mod_out / "libc.prx")
+    _copy_file_safe(paths.kit / "title" / "sce_module" / "libc.prx", sce_mod_out / "libc.prx")
     stage_ps5_sce_sys(paths, sce_sys_out, art_dir=art_dir)
 
     # Step 7: Stage /data/totk-ps5/ payload (exefs, romfs.bin, romfs-index.bin, PS prompts, shaders, mods, PS5 totk.ini)
     stage_game_payload(exefs_dir, romfs_dir, data_out)
     if idx_bin and idx_bin.is_file():
-        shutil.copy2(idx_bin, data_out / "romfs-index.bin")
+        _copy_file_safe(idx_bin, data_out / "romfs-index.bin")
 
     if build_prompts:
         generate_ps5_prompts(paths, ver_tag, romfs_dir, data_out)

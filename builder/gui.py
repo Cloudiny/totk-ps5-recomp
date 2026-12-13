@@ -1986,7 +1986,25 @@ class PS5TotkWindow(QMainWindow):
         self.cb_scale = QComboBox()
         self.cb_scale.addItems(["75", "67", "game", "100"])
         self.cb_lang = QComboBox()
-        self.cb_lang.addItems(["es-419", "es-ES", "en-US", "fr-FR", "de-DE", "ja-JP"])
+        self.cb_lang.addItems(
+            [
+                "es-419",
+                "es-ES",
+                "en-US",
+                "en-GB",
+                "fr-FR",
+                "fr-CA",
+                "de-DE",
+                "it-IT",
+                "nl-NL",
+                "pt-BR",
+                "ru-RU",
+                "ja-JP",
+                "zh-Hans",
+                "zh-Hant",
+                "ko-KR",
+            ]
+        )
 
         for col_idx, (lk, cb) in enumerate(
             [

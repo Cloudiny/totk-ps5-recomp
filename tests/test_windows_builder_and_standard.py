@@ -287,3 +287,22 @@ def test_wsl_cli_routing_and_path_conversion(monkeypatch: pytest.MonkeyPatch) ->
     assert convert_win_to_wsl(r"\\wsl$\PS5TotkBuilder-v2\home\totk\out") == "/home/totk/out"
     with pytest.raises(ValueError, match="active WSL distribution"):
         convert_win_to_wsl(r"\\wsl$\Ubuntu\home\user\out")
+
+
+def test_chinese_language_and_drvfs_safe_copy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import shutil
+    from builder.pipeline import write_ps5_totk_ini
+    from builder.shaders import _copy_file_safe
+
+    ini = write_ps5_totk_ini(tmp_path, lang="zh-Hans")
+    txt = ini.read_text(encoding="utf-8")
+    assert "lang = zh-Hans" in txt
+    assert "menu_lang = zh-Hans" in txt
+    assert "shared_fonts = /data/totk-ps5/shared-fonts" in txt
+
+    src = tmp_path / "src.bin"
+    dst = tmp_path / "dst.bin"
+    src.write_bytes(b"shader-pack-bytes")
+    monkeypatch.setattr(shutil, "copystat", lambda *_a, **_kw: (_ for _ in ()).throw(PermissionError(1, "EPERM")))
+    _copy_file_safe(src, dst)
+    assert dst.read_bytes() == b"shader-pack-bytes"

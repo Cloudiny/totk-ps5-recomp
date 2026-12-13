@@ -375,6 +375,15 @@ def _find_seed_programs(
     return None
 
 
+def _copy_file_safe(src: Path, dst: Path) -> None:
+    """Copy file bytes without failing on WSL2 DrvFs / FAT / SMB metadata permission errors."""
+    shutil.copyfile(src, dst)
+    try:
+        shutil.copystat(src, dst)
+    except OSError:
+        pass
+
+
 def choose_shader_scratch_base(
     stage_dir: Path,
     existing_pack: Path | None = None,
@@ -492,7 +501,7 @@ def update_and_repack_ps5_shaders(
         ):
             if existing_pack and existing_pack.is_file():
                 log(f"[shaders] Reusing existing pack ({existing_pack.stat().st_size / (1024**2):.1f} MiB) -> {stage_pack}")
-                shutil.copy2(existing_pack, stage_pack)
+                _copy_file_safe(existing_pack, stage_pack)
                 break
 
     # Preserve existing totk_xlate.id so cache keys match the PS5 install
@@ -519,7 +528,7 @@ def update_and_repack_ps5_shaders(
 
     if seed_programs is not None:
         if seed_programs.resolve() != (stage_dir / "seed-programs.bin").resolve():
-            shutil.copy2(seed_programs, stage_dir / "seed-programs.bin")
+            _copy_file_safe(seed_programs, stage_dir / "seed-programs.bin")
         seed_stats = build_seed_answers_from_programs(
             stage_dir / "seed-programs.bin",
             tsv_path,
@@ -588,7 +597,7 @@ def update_and_repack_ps5_shaders(
     ) as fast_sc_str:
         fast_sc = Path(fast_sc_str)
         if stage_pack.is_file():
-            shutil.copy2(stage_pack, fast_sc / "shader-cache.pack")
+            _copy_file_safe(stage_pack, fast_sc / "shader-cache.pack")
         env["TOTK_SHADER_CACHE"] = str(fast_sc)
 
         log(
@@ -609,13 +618,13 @@ def update_and_repack_ps5_shaders(
         packed_fast = fast_sc / "shader-cache.pack"
         dst_pack = out_cache / "shader-cache.pack"
         if packed_fast.is_file():
-            shutil.copy2(packed_fast, dst_pack)
+            _copy_file_safe(packed_fast, dst_pack)
             if stage_pack.resolve() != dst_pack.resolve():
-                shutil.copy2(packed_fast, stage_pack)
+                _copy_file_safe(packed_fast, stage_pack)
     stage_prep = stage_dir / "shader-prepared.bin"
     dst_prep = out_data_dir / "shader-prepared.bin"
     if stage_prep.is_file() and stage_prep.resolve() != dst_prep.resolve():
-        shutil.copy2(stage_prep, dst_prep)
+        _copy_file_safe(stage_prep, dst_prep)
     (out_data_dir / "totk_xlate.id").write_text(xlate_id + "\n", encoding="utf-8")
 
     pack_size_mb = dst_pack.stat().st_size / (1024 * 1024) if dst_pack.is_file() else 0.0
