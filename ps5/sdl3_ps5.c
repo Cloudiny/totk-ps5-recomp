@@ -25,7 +25,11 @@ extern int32_t scePadOpen(int32_t user_id, int32_t type, int32_t index, const vo
 extern int32_t scePadClose(int32_t handle);
 extern int32_t scePadReadState(int32_t handle, void *data);
 extern int32_t scePadSetVibration(int32_t handle, const void *param);
+extern int32_t scePadSetVibrationMode(int32_t handle, int32_t mode);
 extern int32_t scePadSetMotionSensorState(int32_t handle, bool enable);
+extern uint64_t plat_now_ns(void);
+
+#define PS5_PAD_VIBRATION_COMPATIBLE 2
 
 extern int32_t sceAudioOutInit(void);
 extern int32_t sceAudioOutOpen(
@@ -279,9 +283,12 @@ struct SDL_Gamepad {
     Ps5PadData state;
     bool connected;
     bool motion_enabled;
+    bool rumble_active;
+    uint64_t rumble_end_ns;
 };
 
 static struct SDL_Gamepad g_dualsense = { .id = 1, .handle = -1 };
+static pthread_mutex_t g_rumble_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static int16_t u8_axis_to_s16(uint8_t v) {
     int32_t s = ((int32_t)v - 128) * 256;
@@ -295,9 +302,25 @@ void SDL_UpdateGamepads(void) {
         Ps5PadData data;
         memset(&data, 0, sizeof(data));
         if (scePadReadState(g_dualsense.handle, &data) == 0) {
+            bool was_connected = g_dualsense.connected;
+            bool now_connected = data.connected != 0;
             g_dualsense.state = data;
-            g_dualsense.connected = data.connected != 0;
+            g_dualsense.connected = now_connected;
+            if (!was_connected && now_connected) {
+                (void)scePadSetVibrationMode(g_dualsense.handle, PS5_PAD_VIBRATION_COMPATIBLE);
+                if (g_dualsense.motion_enabled) {
+                    (void)scePadSetMotionSensorState(g_dualsense.handle, true);
+                }
+            }
         }
+        pthread_mutex_lock(&g_rumble_lock);
+        if (g_dualsense.rumble_active && g_dualsense.rumble_end_ns && plat_now_ns() >= g_dualsense.rumble_end_ns) {
+            Ps5PadVibration zero = {0, 0};
+            (void)scePadSetVibration(g_dualsense.handle, &zero);
+            g_dualsense.rumble_active = false;
+            g_dualsense.rumble_end_ns = 0;
+        }
+        pthread_mutex_unlock(&g_rumble_lock);
     }
 }
 
@@ -317,13 +340,18 @@ SDL_Gamepad *SDL_OpenGamepad(SDL_JoystickID instance_id) {
     if (instance_id != 1) return NULL;
     if (g_dualsense.handle < 0) {
         int32_t uid = -1;
+        int32_t vrc = -1;
         sceUserServiceInitialize(NULL);
         int32_t urc = sceUserServiceGetInitialUser(&uid);
         if (urc >= 0) {
             scePadInit();
             g_dualsense.handle = scePadOpen(uid, 0, 0, NULL);
+            if (g_dualsense.handle >= 0) {
+                vrc = scePadSetVibrationMode(g_dualsense.handle, PS5_PAD_VIBRATION_COMPATIBLE);
+            }
         }
-        rt_log("ps5-sdl: gamepad open urc=%#x uid=%d handle=%#x", (unsigned)urc, uid, (unsigned)g_dualsense.handle);
+        rt_log("ps5-sdl: gamepad open urc=%#x uid=%d handle=%#x vib_mode=%#x",
+               (unsigned)urc, uid, (unsigned)g_dualsense.handle, (unsigned)vrc);
     }
     g_dualsense.connected = (g_dualsense.handle >= 0);
     return &g_dualsense;
@@ -459,12 +487,23 @@ bool SDL_GetGamepadSensorData(SDL_Gamepad *gamepad, SDL_SensorType type, float *
 }
 
 bool SDL_RumbleGamepad(SDL_Gamepad *gamepad, Uint16 low_freq, Uint16 high_freq, Uint32 duration_ms) {
-    (void)duration_ms;
     if (!gamepad || gamepad->handle < 0) return false;
     Ps5PadVibration vib;
     vib.large_motor = (uint8_t)(low_freq >> 8);
     vib.small_motor = (uint8_t)(high_freq >> 8);
-    return scePadSetVibration(gamepad->handle, &vib) == 0;
+    pthread_mutex_lock(&g_rumble_lock);
+    int32_t rc = scePadSetVibration(gamepad->handle, &vib);
+    if (rc != 0) {
+        (void)scePadSetVibrationMode(gamepad->handle, PS5_PAD_VIBRATION_COMPATIBLE);
+        rc = scePadSetVibration(gamepad->handle, &vib);
+    }
+    bool active = (rc == 0) && (vib.large_motor != 0 || vib.small_motor != 0);
+    gamepad->rumble_active = active;
+    gamepad->rumble_end_ns = (active && duration_ms > 0)
+        ? (plat_now_ns() + (uint64_t)duration_ms * 1000000ull)
+        : 0;
+    pthread_mutex_unlock(&g_rumble_lock);
+    return rc == 0;
 }
 
 bool SDL_RumbleGamepadTriggers(SDL_Gamepad *gamepad, Uint16 l, Uint16 r, Uint32 d) {
