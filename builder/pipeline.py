@@ -1016,6 +1016,22 @@ def stage_ps5_sce_sys(paths: KitPaths, sce_sys_out: Path, art_dir: Path | None =
     return staged
 
 
+def _require_valid_sdk(paths: KitPaths) -> None:
+    """Fail fast (< 0.1s) before packing RomFS or lifting ExeFS if ps5-kit is missing (Rule 15.2)."""
+    missing = [p for p in (paths.kit / "kit.json", paths.clang) if not p.is_file()]
+    if not missing:
+        return
+    raise FileNotFoundError(
+        f"Open-source PS5 Homebrew SDK (ps5-kit) not found at {paths.kit_root} "
+        f"(missing: {', '.join(m.name for m in missing)}).\n"
+        "Download and extract ps5-kit-v1 from https://github.com/Cloudiny/ps5-kit/releases/tag/ps5-kit-v1:\n"
+        "  mkdir -p ~/ps5-kit\n"
+        "  curl -L -o ps5-kit-v1.tar.zst https://github.com/Cloudiny/ps5-kit/releases/download/ps5-kit-v1/ps5-kit-v1.tar.zst\n"
+        "  tar --zstd -xf ps5-kit-v1.tar.zst -C ~/ps5-kit\n"
+        "  export TOTK_PS5_SDK_SRC=~/ps5-kit"
+    )
+
+
 def build_full_ps5_game(
     paths: KitPaths,
     exefs_dir: Path,
@@ -1047,6 +1063,7 @@ def build_full_ps5_game(
     title_out.mkdir(parents=True, exist_ok=True)
     data_out.mkdir(parents=True, exist_ok=True)
 
+    _require_valid_sdk(paths)
     ver_tag, ver_num, patch_txt, hashes = detect_totk_version(paths, exefs_dir)
     if romfs_dir is not None:
         romfs_dir = ensure_packed_romfs(romfs_dir, work_dir)

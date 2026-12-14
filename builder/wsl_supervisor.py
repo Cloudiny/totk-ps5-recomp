@@ -60,6 +60,7 @@ def supervise(
     cancel_file_win: str,
     child_command: list[str] | None = None,
     convert=linux_path,
+    sdk_archive_win: str | None = None,
 ) -> int:
     cancel_file = convert(cancel_file_win)
 
@@ -87,7 +88,9 @@ def supervise(
         try:
             assert proc.stdin is not None
             try:
-                proc.stdin.write((json.dumps({"cli_args": cli_args}) + "\n").encode("utf-8"))
+                proc.stdin.write(
+                    (json.dumps({"cli_args": cli_args, "sdk_archive": sdk_archive_win}) + "\n").encode("utf-8")
+                )
                 proc.stdin.close()
             except BrokenPipeError:
                 pass
@@ -114,7 +117,9 @@ def supervise(
 if __name__ == "__main__":
     try:
         data = json.loads(sys.stdin.readline())
-        raise SystemExit(supervise(list(data["cli_args"]), str(data["cancel_file"])))
+        raise SystemExit(
+            supervise(list(data["cli_args"]), str(data["cancel_file"]), sdk_archive_win=data.get("sdk_archive"))
+        )
     except SystemExit:
         raise
     except Exception as exc:

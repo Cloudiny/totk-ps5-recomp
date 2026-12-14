@@ -274,6 +274,21 @@ def should_route_cli_via_wsl(cli_args: list[str]) -> bool:
     return True
 
 
+def _ensure_windows_sdk_archive(emit: Callable[[str], None] | None = None) -> Path | None:
+    """Download `ps5-kit-v1.tar.zst` on the Windows host (avoiding Windows 10 WSL2 NAT/DNS failures)."""
+    from builder.bundled_sdk import ARCHIVE, download_sdk_archive
+
+    for cand in (PROJECT_ROOT / ARCHIVE, PROJECT_ROOT.parent / ARCHIVE):
+        if cand.is_file():
+            return cand
+    try:
+        return download_sdk_archive(_storage() / "_cache", emit=emit)
+    except Exception as exc:
+        if emit:
+            emit(f"[warn] Windows host SDK pre-fetch failed ({exc}); falling back to WSL2...\n")
+        return None
+
+
 def run_cli_in_wsl(
     cli_args: list[str],
     *,
@@ -282,6 +297,8 @@ def run_cli_in_wsl(
 ) -> int:
     """Execute `builder.cli` inside the private WSL2 distro, streaming output live."""
     distro = ensure_private_distro(emit=line_cb)
+    sdk_archive = _ensure_windows_sdk_archive(emit=line_cb)
+    sdk_archive_str = str(sdk_archive) if sdk_archive is not None else None
     if cancel_file is not None:
         command = [
             "wsl.exe",
@@ -297,7 +314,9 @@ def run_cli_in_wsl(
             "-m",
             "builder.wsl_supervisor",
         ]
-        payload = json.dumps({"cli_args": cli_args, "cancel_file": str(cancel_file)})
+        payload = json.dumps(
+            {"cli_args": cli_args, "cancel_file": str(cancel_file), "sdk_archive": sdk_archive_str}
+        )
     else:
         command = [
             "wsl.exe",
@@ -313,7 +332,7 @@ def run_cli_in_wsl(
             "-m",
             "builder.wsl_entry",
         ]
-        payload = json.dumps({"cli_args": cli_args})
+        payload = json.dumps({"cli_args": cli_args, "sdk_archive": sdk_archive_str})
 
     cancelled = False
     try:

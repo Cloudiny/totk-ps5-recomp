@@ -113,7 +113,7 @@ def test_make_windows_builder_cli_validation_and_synthetic_zip(
     with pytest.raises(SystemExit):
         make_windows_builder.main(["--rootfs", "/tmp/only-rootfs.tar"])
 
-    assert "Cloudiny/totk-ps5-recomp" in bundled_sdk.default_sdk_url()
+    assert "Cloudiny/ps5-kit" in bundled_sdk.default_sdk_url()
 
     cache = tmp_path / "cache"
     cache.mkdir()
