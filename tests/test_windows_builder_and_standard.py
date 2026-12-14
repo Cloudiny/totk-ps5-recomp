@@ -306,3 +306,46 @@ def test_chinese_language_and_drvfs_safe_copy(tmp_path: Path, monkeypatch: pytes
     monkeypatch.setattr(shutil, "copystat", lambda *_a, **_kw: (_ for _ in ()).throw(PermissionError(1, "EPERM")))
     _copy_file_safe(src, dst)
     assert dst.read_bytes() == b"shader-pack-bytes"
+
+
+def test_exefs_fail_fast_zstd_streaming_and_rootfs_marker_guard(tmp_path: Path) -> None:
+    import tarfile
+    from builder.compat_compression_zstd import ZstdCompressor, ZstdDecompressor
+    from builder.pipeline import default_kit_paths, detect_totk_version
+    from scripts import make_appimage, make_windows_builder
+
+    # 1. Fail-fast on unknown/modified exefs/main BEFORE packing 19 GiB RomFS (#11)
+    bad_exefs = tmp_path / "bad_exefs"
+    bad_exefs.mkdir()
+    (bad_exefs / "main").write_bytes(b"NOT_A_VALID_TOTK_MAIN")
+    with pytest.raises(ValueError, match="Unsupported or modified TOTK ExeFS binary"):
+        detect_totk_version(default_kit_paths(), bad_exefs)
+
+    # 2. Golden Rule §18.7: PEP 784 streaming ZstdCompressor + ZstdDecompressor
+    comp = ZstdCompressor(level=3)
+    raw = b"totk-ps5-streaming-zstd-" * 64
+    framed = comp.compress(raw) + comp.flush()
+    dec = ZstdDecompressor()
+    assert dec.decompress(framed) == raw
+    assert dec.eof is True
+    with pytest.raises(EOFError):
+        dec.decompress(b"")
+
+    # 3. Golden Rule §18.9: Rootfs marker guard rejects wrong-port rootfs
+    wrong_tar = tmp_path / "wrong-rootfs.tar"
+    marker_file = tmp_path / "other-marker"
+    marker_file.write_text("other-builder-image-v2\n", encoding="ascii")
+    with tarfile.open(wrong_tar, "w") as tf:
+        tf.add(marker_file, arcname="etc/other-builder-image")
+    sha_file = tmp_path / "wrong-rootfs.tar.sha256"
+    sha_file.write_text(f"{make_appimage._file_sha256(wrong_tar)}  wrong-rootfs.tar\n", encoding="ascii")
+    manifest = tmp_path / "packages.txt"
+    manifest.write_text("python3\n", encoding="ascii")
+    with pytest.raises(ValueError, match="Private WSL rootfs marker mismatch"):
+        make_windows_builder.build(
+            tmp_path / "cache",
+            tmp_path / "out.zip",
+            rootfs=wrong_tar,
+            rootfs_sha256=sha_file,
+            package_manifest=manifest,
+        )

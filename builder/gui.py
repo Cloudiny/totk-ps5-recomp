@@ -1950,8 +1950,8 @@ class PS5TotkWindow(QMainWindow):
         grid.setHorizontalSpacing(18)
         grid.setVerticalSpacing(12)
 
-        w_exefs, self.ed_exefs = self._make_path_field("lbl_exefs", pick_dir=True)
-        w_romfs, self.ed_romfs = self._make_path_field("lbl_romfs", pick_dir=True)
+        w_exefs, self.ed_exefs = self._make_path_field("lbl_exefs", default=self.prefs.get("exefs", ""), pick_dir=True)
+        w_romfs, self.ed_romfs = self._make_path_field("lbl_romfs", default=self.prefs.get("romfs", ""), pick_dir=True)
         w_out, self.ed_out = self._make_path_field("lbl_out", default=self.prefs.get("out", str(Path.home() / "TOTK-PS5-Out")), pick_dir=True)
         w_sh, self.ed_shaders = self._make_path_field("lbl_shaders", pick_dir=True)
 
@@ -2957,6 +2957,10 @@ class PS5TotkWindow(QMainWindow):
     def build_cli_cmd(self, *, deploy_ftp: bool, deploy_only: bool = False) -> list[str]:
         out_dir = self.ed_out.text().strip() or str(Path.home() / "TOTK-PS5-Out")
         self.prefs["out"] = out_dir
+        if self.ed_exefs.text().strip():
+            self.prefs["exefs"] = self.ed_exefs.text().strip()
+        if self.ed_romfs.text().strip():
+            self.prefs["romfs"] = self.ed_romfs.text().strip()
         _save_prefs(self.prefs)
         cmd = [str(self.paths.python_bin), "-P", "-u", "-m", "builder.cli", "--out", out_dir]
         if deploy_only:
@@ -3067,6 +3071,10 @@ class PS5TotkWindow(QMainWindow):
     def build_shader_cli_cmd(self, *, download: bool, deploy: bool) -> list[str]:
         out_dir = self.ed_out.text().strip() or str(Path.home() / "TOTK-PS5-Out")
         self.prefs["out"] = out_dir
+        if self.ed_exefs.text().strip():
+            self.prefs["exefs"] = self.ed_exefs.text().strip()
+        if self.ed_romfs.text().strip():
+            self.prefs["romfs"] = self.ed_romfs.text().strip()
         _save_prefs(self.prefs)
         cmd = [str(self.paths.python_bin), "-P", "-u", "-m", "builder.cli", "--out", out_dir]
         if download:

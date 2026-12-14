@@ -358,6 +358,27 @@ def build(
             raise ValueError("Private WSL rootfs SHA-256 mismatch.")
         if not package_manifest.is_file() or not package_manifest.stat().st_size:
             raise ValueError("Missing installed-package manifest.")
+        # Golden Rule §18.9: verify rootfs image marker matches this port before bundling
+        import tarfile
+        from builder.wsl_backend import MARKER as EXPECTED_WSL_MARKER, USER as EXPECTED_WSL_USER
+
+        marker_candidates = (f"etc/{EXPECTED_WSL_USER}-builder-image", f"./etc/{EXPECTED_WSL_USER}-builder-image")
+        marker_found: str | None = None
+        with tarfile.open(rootfs, "r:*") as tf:
+            for cand in marker_candidates:
+                try:
+                    member = tf.getmember(cand)
+                except KeyError:
+                    continue
+                fp = tf.extractfile(member)
+                if fp is not None:
+                    marker_found = fp.read().decode("ascii", errors="replace").strip()
+                    break
+        if marker_found != EXPECTED_WSL_MARKER:
+            raise ValueError(
+                f"Private WSL rootfs marker mismatch: expected {EXPECTED_WSL_MARKER!r} at "
+                f"/etc/{EXPECTED_WSL_USER}-builder-image, got {marker_found!r}."
+            )
         if sdk_archive is None:
             url = sdk_url or bundled_sdk.default_sdk_url()
             if not url:

@@ -102,8 +102,51 @@ class ZstdFile:
         self.close()
 
 
+class ZstdDecompressor:
+    """PEP 784 streaming ZstdDecompressor backed by zstandard.ZstdDecompressionObj."""
+
+    def __init__(self, zstd_dict: Any = None, options: Any = None) -> None:
+        self._dctx = zstandard.ZstdDecompressor(dict_data=_unwrap_dict(zstd_dict))
+        self._obj = self._dctx.decompressobj()
+        self.eof = False
+        self.needs_input = True
+        self.unused_data = b""
+
+    def decompress(self, data: bytes | bytearray | memoryview, max_length: int = -1) -> bytes:
+        if self.eof:
+            raise EOFError("Already at the end of a zstd frame")
+        raw = bytes(data)
+        out = self._obj.decompress(raw)
+        if getattr(self._obj, "eof", False):
+            self.eof = True
+            self.needs_input = False
+            self.unused_data = getattr(self._obj, "unused_data", b"")
+        else:
+            self.needs_input = True
+        if max_length is not None and max_length >= 0 and len(out) > max_length:
+            return out[:max_length]
+        return out
+
+
+class ZstdCompressor:
+    """PEP 784 streaming ZstdCompressor backed by zstandard.ZstdCompressionObj."""
+
+    def __init__(self, level: int | None = None, zstd_dict: Any = None, options: Any = None) -> None:
+        lvl = 3 if level is None else int(level)
+        self._cctx = zstandard.ZstdCompressor(level=lvl, dict_data=_unwrap_dict(zstd_dict))
+        self._obj = self._cctx.compressobj()
+
+    def compress(self, data: bytes | bytearray | memoryview) -> bytes:
+        return self._obj.compress(bytes(data))
+
+    def flush(self) -> bytes:
+        return self._obj.flush()
+
+
 __all__ = [
     "FrameInfo",
+    "ZstdCompressor",
+    "ZstdDecompressor",
     "ZstdDict",
     "ZstdError",
     "ZstdFile",

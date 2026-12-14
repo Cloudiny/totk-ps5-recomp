@@ -224,17 +224,28 @@ def detect_totk_version(paths: KitPaths, exefs_dir: Path) -> tuple[str, int, Pat
 
     main_sha = actual_hashes["main"]
     data_dir = paths.totk_tools_dir / "data"
+    supported: list[str] = []
     for exp_json in sorted(data_dir.glob("expected-*.json")):
         d = json.loads(exp_json.read_text(encoding="utf-8"))
+        disp = d.get("display_version", "")
+        if disp:
+            supported.append(f"v{disp}")
         if d.get("exefs_sha256", {}).get("main") == main_sha:
-            disp = d.get("display_version", "1.4.3")
+            disp = disp or "1.4.3"
             ver_tag, ver_num, patch_name = VERSION_MAP.get(disp, ("v143", 143, "patches-v143.txt"))
             patch_path = (paths.recomp_dir / patch_name) if patch_name else None
             print(f"[ps5-totk] Detected TOTK v{disp} ({ver_tag}, main={main_sha[:12]}...)")
             return ver_tag, ver_num, patch_path, actual_hashes
 
-    print(f"[ps5-totk] Unknown ExeFS hash {main_sha[:12]}..., defaulting to v143 layout")
-    return "v143", 143, paths.recomp_dir / "patches-v143.txt", actual_hashes
+    supported_str = ", ".join(supported) if supported else "v1.0.0, v1.1.0, v1.1.2, v1.2.1, v1.4.3"
+    raise ValueError(
+        f"Unsupported or modified TOTK ExeFS binary (exefs/main SHA-256: {main_sha}).\n"
+        f"Supported clean Nintendo Switch 1 versions: {supported_str} (v1.4.3 recommended).\n"
+        "Common causes:\n"
+        "  - Game dump is an unsupported update (e.g. v1.2.0 / v1.4.0 / v1.4.1 / v1.4.2) or Switch 2 Edition.\n"
+        "  - ExeFS was pre-patched with IPS/code mods (60fps/ultrawide patches) — use a clean, unmodded ExeFS dump.\n"
+        "  - Incomplete or corrupted dump of exefs/main."
+    )
 
 
 def prepare_ps5_install_src(src: Path, work_dir: Path) -> Path:
@@ -1027,6 +1038,7 @@ def build_full_ps5_game(
     frame_gen: str = "fsr3",
     fps_limit: str | int = 60,
     art_dir: Path | None = None,
+    obj_cache_dir: Path | None = None,
 ) -> Path:
     t0 = time.time()
     work_dir.mkdir(parents=True, exist_ok=True)
@@ -1140,6 +1152,32 @@ def build_full_ps5_game(
         hot_order.write_text("\n".join(hot_syms) + "\n", encoding="utf-8")
         print(f"[ps5-totk] Hot-chunk profile: {len(hot_chunks)} -O3 chunks, {len(hot_syms)} ordered symbols -> {hot_order.name}")
 
+        obj_root = work_dir / "obj"
+        env_obj_cache = os.environ.get("TOTK_OBJ_CACHE_DIR", "").strip()
+        cache_dir = obj_cache_dir or (Path(env_obj_cache).expanduser().resolve() if env_obj_cache else None)
+        cc_cached_script = paths.project_root / "scripts" / "cc_gen_cached.py"
+        use_obj_cache = cache_dir is not None and cc_cached_script.is_file()
+        if use_obj_cache:
+            assert cache_dir is not None
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            if obj_root.is_symlink():
+                if obj_root.resolve() != cache_dir:
+                    obj_root.unlink()
+                    obj_root.symlink_to(cache_dir)
+            elif not obj_root.exists():
+                obj_root.symlink_to(cache_dir)
+            cc_prefix = (
+                f"{cmd_quote(paths.python_bin.as_posix())} {cmd_quote(cc_cached_script.as_posix())} "
+                f"--root {cmd_quote(work_dir.as_posix())} --root {cmd_quote(paths.project_root.as_posix())} -- "
+            )
+            cc_gen_cmd = f"  command = {cc_prefix}$cc $genflags -MD -MF $out.d -c $in -o $out"
+            cc_gen_hot_cmd = f"  command = {cc_prefix}$cc $genhotflags -MD -MF $out.d -c $in -o $out"
+            restat_line = ["  restat = 1"]
+        else:
+            cc_gen_cmd = "  command = $cc $genflags -MD -MF $out.d -c $in -o $out"
+            cc_gen_hot_cmd = "  command = $cc $genhotflags -MD -MF $out.d -c $in -o $out"
+            restat_line = []
+
         ninja_lines = [
             "ninja_required_version = 1.10",
             f"cc = {cmd_quote(paths.clang.as_posix())}",
@@ -1151,13 +1189,15 @@ def build_full_ps5_game(
             f"  depth = {max(1, jobs)}",
             "",
             "rule cc_gen",
-            "  command = $cc $genflags -MD -MF $out.d -c $in -o $out",
+            cc_gen_cmd,
+            *restat_line,
             "  deps = gcc",
             "  depfile = $out.d",
             "  description = CC_GEN $out",
             "",
             "rule cc_gen_hot",
-            "  command = $cc $genhotflags -MD -MF $out.d -c $in -o $out",
+            cc_gen_hot_cmd,
+            *restat_line,
             "  deps = gcc",
             "  depfile = $out.d",
             "  description = CC_GEN_HOT $out",
@@ -1171,7 +1211,6 @@ def build_full_ps5_game(
         ]
 
         compiled_objs: list[Path] = []
-        obj_root = work_dir / "obj"
 
         for mod in mod_names:
             for src in chunk_files(gen_dir, mod):

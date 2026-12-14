@@ -199,6 +199,9 @@ def stage_appdir() -> Path:
     )
     if (PROJECT_ROOT / "port_config.json").is_file():
         shutil.copy2(PROJECT_ROOT / "port_config.json", app_root / "port_config.json")
+    if (PROJECT_ROOT / "scripts" / "cc_gen_cached.py").is_file():
+        (app_root / "scripts").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(PROJECT_ROOT / "scripts" / "cc_gen_cached.py", app_root / "scripts" / "cc_gen_cached.py")
 
     # 2. Prebuilt game-free PS5 runtime archive
     shutil.copy2(rt_lib, bundle / "libtotkrt_ps5.a")

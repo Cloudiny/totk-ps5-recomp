@@ -158,6 +158,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--scale", default="75", help="Default 3D render scale (default: 75)")
     parser.add_argument("--lang", default="es-419", help="Default game language (default: es-419)")
     parser.add_argument("--work", type=Path, default=None, help="Working build directory")
+    parser.add_argument(
+        "--obj-cache-dir",
+        type=Path,
+        default=None,
+        help="Optional content-keyed lifted-object cache directory (also reads TOTK_OBJ_CACHE_DIR)",
+    )
     parser.add_argument("--out", type=Path, default=None, help="Output directory (receives PPSA99199/ & data_totk_ps5/)")
     parser.add_argument(
         "--art-dir",
@@ -281,6 +287,7 @@ def main(argv: list[str] | None = None) -> int:
             frame_gen=args.frame_gen,
             fps_limit=args.fps_limit,
             art_dir=args.art_dir.resolve() if args.art_dir else None,
+            obj_cache_dir=args.obj_cache_dir.resolve() if args.obj_cache_dir else None,
         )
 
     if args.deploy_ftp:

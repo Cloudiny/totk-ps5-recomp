@@ -33,6 +33,7 @@ PATH_FLAGS = {
     "--gen-dir",
     "--work",
     "--work-dir",
+    "--obj-cache-dir",
 }
 
 
