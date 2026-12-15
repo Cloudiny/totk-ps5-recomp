@@ -13,6 +13,15 @@
 
 ---
 
+## Quick Start — Desktop Builder (Windows 10/11 & Linux)
+
+- **Windows 10 / 11:** Download and launch **[`PS5RecompHub` (`Cloudiny/ps5-recomp-windows`)](https://github.com/Cloudiny/ps5-recomp-windows/releases)** (one universal offline WSL2 + `ps5-kit-v1` hub for all Cloudiny PS5 ports), select **`PPSA99199` — The Legend of Zelda: Tears of the Kingdom**, and click **Launch →**.
+- **Linux (`x86_64`):** Download **`PS5TotkBuilder-v0.1.13-linux-x64.AppImage`** from [Releases](https://github.com/Cloudiny/totk-ps5-recomp/releases) (or launch it through [`PS5RecompHub`](https://github.com/Cloudiny/ps5-recomp-windows/releases)).
+
+> **ES:** En **Windows 10/11**, usa el hub universal **[`PS5RecompHub`](https://github.com/Cloudiny/ps5-recomp-windows/releases)**, elige **`PPSA99199`** y haz clic en **Launch →** (descarga y verifica por SHA-256 el `.AppImage` de este repositorio automáticamente; ya no se sube un ZIP pesado por juego). En **Linux**, ejecuta directamente el `.AppImage` de [Releases](https://github.com/Cloudiny/totk-ps5-recomp/releases) o ábrelo desde el mismo hub.
+
+---
+
 ## Features / Características Principales
 
 - **Native 1440p & 1080p @ 60 Hz / 120 Hz (`VK_KHR_display`):** Automatic HDMI display mode selection (`2560×1440 @ 119.88 Hz` or `59.94 Hz`, `1920×1080 @ 119.88 Hz` or `59.94 Hz`) via `output_res` and `TOTK_PS5_HZ` in `totk.ini`.
@@ -67,10 +76,11 @@
 
 ---
 
-## Quick Start (AppImage) / Inicio Rápido
+## Quick Start (AppImage & Windows Hub) / Inicio Rápido
 
 ### 1. GUI (Recommended / Recomendado)
-Download `PS5TotkBuilder-v0.1.13-linux-x64.AppImage` from **Releases**, mark executable, and launch on any Linux x64 distro (Ubuntu, SteamOS, Arch, Fedora, Debian, Mint — no Python or PyQt6 installation needed):
+- **Windows 10 / 11:** Install **[`PS5RecompHub` (`Cloudiny/ps5-recomp-windows`)](https://github.com/Cloudiny/ps5-recomp-windows/releases)** once (includes the shared `PS5RecompHub-v2` WSL2 environment, `ps5-kit-v1`, and Python/PyQt6), select **`PPSA99199`**, and click **Launch →**. It automatically downloads and SHA-256-verifies this repository's `.AppImage` and launches the native PS5 TOTK Builder GUI.
+- **Linux (`x86_64`):** Download `PS5TotkBuilder-v0.1.13-linux-x64.AppImage` from **Releases**, mark executable, and launch on any Linux x64 distro (Ubuntu, SteamOS, Arch, Fedora, Debian, Mint — no Python or PyQt6 installation needed):
 ```bash
 chmod +x PS5TotkBuilder-v0.1.13-linux-x64.AppImage
 ./PS5TotkBuilder-v0.1.13-linux-x64.AppImage

@@ -17,9 +17,10 @@ from typing import Callable
 from builder import APP_NAME, ENV_PREFIX, PORT_SLUG, PROJECT_ROOT
 from builder.build_cancel import CANCELLED_PREFIX as CANCELLED
 
-DISTRO = f"{APP_NAME}-v2"
-USER = re.sub(r"[^a-z0-9_-]", "", PORT_SLUG.lower()) or "totk-ps5"
-MARKER = f"{USER}-builder-image-v2"
+DISTRO = os.environ.get("PS5_UNIVERSAL_WSL_DISTRO", "").strip() or f"{APP_NAME}-v2"
+USER = os.environ.get("PS5_UNIVERSAL_WSL_USER", "").strip() or (re.sub(r"[^a-z0-9_-]", "", PORT_SLUG.lower()) or "totk-ps5")
+MARKER = os.environ.get("PS5_UNIVERSAL_WSL_MARKER", "").strip() or f"{USER}-builder-image-v2"
+MARKER_PATH = os.environ.get("PS5_UNIVERSAL_WSL_MARKER_PATH", "").strip() or f"/etc/{USER}-builder-image"
 BOOTSTRAP_MARKER = f"{USER}-builder-bootstrap-v2"
 ROOTFS = "wsl-rootfs.tar"
 UBUNTU_WSL_BASE = "https://cdimages.ubuntu.com/ubuntu-wsl/noble/daily-live/current/"
@@ -239,7 +240,7 @@ def ensure_private_distro(emit: Callable[[str], None] | None = None) -> str:
                 )
                 needs_online_provision = True
         else:
-            existing_marker = _read_distro_file(f"/etc/{USER}-builder-image")
+            existing_marker = _read_distro_file(MARKER_PATH)
             if existing_marker != MARKER:
                 boot_marker = _read_distro_file(f"/etc/{USER}-builder-bootstrap")
                 if boot_marker == BOOTSTRAP_MARKER:
@@ -252,7 +253,7 @@ def ensure_private_distro(emit: Callable[[str], None] | None = None) -> str:
                     )
         if needs_online_provision:
             _provision_online_distro(emit=emit)
-        marker = _checked("-d", DISTRO, "-u", USER, "--cd", "/", "--exec", "/bin/cat", f"/etc/{USER}-builder-image")
+        marker = _checked("-d", DISTRO, "-u", USER, "--cd", "/", "--exec", "/bin/cat", MARKER_PATH)
         if marker != MARKER:
             raise RuntimeError(
                 f"Existing {DISTRO} does not match the Builder's image. It was not modified or removed."

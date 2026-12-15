@@ -18,7 +18,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from builder import PORT_SLUG, PROJECT_ROOT
 from builder.bundled_sdk import installed_sdk
-from builder.wsl_backend import MARKER, USER
+from builder.wsl_backend import MARKER, MARKER_PATH, USER
 
 # CLI flags in `builder/cli.py` whose next argument is a filesystem path.
 PATH_FLAGS = {
@@ -108,7 +108,7 @@ def _ensure_compression_zstd_shim() -> None:
 def dispatch(cli_args: list[str], *, sdk_archive_win: str | None = None) -> int:
     if "wsl2" not in platform.release().lower() or platform.machine() != "x86_64":
         raise RuntimeError("Select an x86-64 WSL2 distribution for the Linux PS5 SDK.")
-    marker_file = Path(f"/etc/{USER}-builder-image")
+    marker_file = Path(MARKER_PATH)
     if not marker_file.is_file() or marker_file.read_text(encoding="ascii").strip() != MARKER:
         raise RuntimeError(f"Unexpected Linux environment; use the private {USER} builder image.")
 
@@ -125,9 +125,13 @@ def dispatch(cli_args: list[str], *, sdk_archive_win: str | None = None) -> int:
     if proj_root not in [p for p in prev_py.split(os.pathsep) if p]:
         os.environ["PYTHONPATH"] = f"{proj_root}{os.pathsep}{prev_py}" if prev_py else proj_root
 
-    # Ensure open-source PS5 Homebrew SDK (`ps5-kit-v1`) is cached inside WSL2.
-    host_archive = Path(convert_win_to_wsl(sdk_archive_win)) if sdk_archive_win else None
-    sdk = installed_sdk(archive_path=host_archive, allow_download=True)
+    # Ensure open-source PS5 Homebrew SDK (`ps5-kit-v1`) is cached inside WSL2 (honoring PS5_UNIVERSAL_SDK_DIR).
+    univ_sdk = os.environ.get("PS5_UNIVERSAL_SDK_DIR", "").strip()
+    if univ_sdk and (Path(univ_sdk) / "kit" / "kit.json").is_file():
+        sdk: Path | None = Path(univ_sdk)
+    else:
+        host_archive = Path(convert_win_to_wsl(sdk_archive_win)) if sdk_archive_win else None
+        sdk = installed_sdk(archive_path=host_archive, allow_download=True)
     if sdk is None:
         raise RuntimeError("Open-source PS5 SDK (`ps5-kit-v1`) is missing and could not be installed.")
     os.environ["TOTK_PS5_SDK_SRC"] = str(sdk)
