@@ -39,7 +39,10 @@ PATH_FLAGS = {
 
 def convert_win_to_wsl(path: str, *, wslpath_fn=None) -> str:
     """Convert a Windows path to a Linux path inside the active WSL2 distro."""
-    win = PureWindowsPath(path)
+    s = str(path)
+    if s.startswith("/"):
+        return s
+    win = PureWindowsPath(s)
     share = win.drive.split("\\")
     if len(share) == 4 and share[2].lower() in ("wsl$", "wsl.localhost"):
         active = os.environ.get("WSL_DISTRO_NAME", "")
@@ -47,8 +50,8 @@ def convert_win_to_wsl(path: str, *, wslpath_fn=None) -> str:
             raise ValueError(f"Select files from Windows or the active WSL distribution (not {share[3]}): {win}")
         return str(PurePosixPath("/", *win.parts[1:]))
     if wslpath_fn is not None:
-        return wslpath_fn(path)
-    return subprocess.check_output(["wslpath", "-u", str(path)], encoding="utf-8").rstrip("\r\n")
+        return wslpath_fn(s)
+    return subprocess.check_output(["wslpath", "-u", s], encoding="utf-8").rstrip("\r\n")
 
 
 def convert_cli_args(cli_args: list[str], *, convert_fn=convert_win_to_wsl) -> list[str]:
@@ -106,11 +109,16 @@ def _ensure_compression_zstd_shim() -> None:
 
 
 def dispatch(cli_args: list[str], *, sdk_archive_win: str | None = None) -> int:
-    if "wsl2" not in platform.release().lower() or platform.machine() != "x86_64":
-        raise RuntimeError("Select an x86-64 WSL2 distribution for the Linux PS5 SDK.")
-    marker_file = Path(MARKER_PATH)
-    if not marker_file.is_file() or marker_file.read_text(encoding="ascii").strip() != MARKER:
-        raise RuntimeError(f"Unexpected Linux environment; use the private {USER} builder image.")
+    native_linux = os.environ.get("PS5_UNIVERSAL_NATIVE_LINUX", "").strip().lower() in ("1", "true", "yes")
+    if not native_linux:
+        if "wsl2" not in platform.release().lower() or platform.machine() != "x86_64":
+            raise RuntimeError("Select an x86-64 WSL2 distribution for the Linux PS5 SDK.")
+        marker_path = os.environ.get("PS5_UNIVERSAL_WSL_MARKER_PATH", "").strip() or MARKER_PATH
+        marker = os.environ.get("PS5_UNIVERSAL_WSL_MARKER", "").strip() or MARKER
+        user = os.environ.get("PS5_UNIVERSAL_WSL_USER", "").strip() or USER
+        marker_file = Path(marker_path)
+        if not marker_file.is_file() or marker_file.read_text(encoding="ascii").strip() != marker:
+            raise RuntimeError(f"Unexpected Linux environment; use the private {user} builder image.")
 
     required = ("gcc", "g++", "tar", "zstd", "ninja")
     missing = [tool for tool in required if not shutil.which(tool)]
@@ -138,6 +146,20 @@ def dispatch(cli_args: list[str], *, sdk_archive_win: str | None = None) -> int:
     os.environ["PYTHONUNBUFFERED"] = "1"
 
     linux_args = convert_cli_args(cli_args)
+
+    # When invoked from PS5RecompHub-v2's system Python (e.g. Ubuntu 24.04 Python 3.12),
+    # delegate to the AppImage's own bundled CPython 3.13 so compiled C-extension wheels
+    # (zstandard, capstone, lz4, numpy, PIL, fontTools, compression.zstd) match the exact ABI.
+    bundled_py = Path(proj_root) / "python" / "bin" / "python3"
+    if bundled_py.is_file() and Path(sys.executable).resolve() != bundled_py.resolve():
+        env = os.environ.copy()
+        env["PYTHONHOME"] = str(Path(proj_root) / "python")
+        env["PYTHONPATH"] = proj_root
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        env["PYTHONUNBUFFERED"] = "1"
+        env["PATH"] = f"{bundled_py.parent}{os.pathsep}{env.get('PATH', '')}"
+        res = subprocess.run([str(bundled_py), "-s", "-P", "-m", "builder.cli", *linux_args], env=env)
+        return int(res.returncode)
 
     from builder import cli
 

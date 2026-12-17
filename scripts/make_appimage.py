@@ -6,7 +6,7 @@ Contains ZERO Nintendo game data or decryption tools:
   - PS5 toolchain (clang, ld.lld, llvm-nm, ps5-native-tool) + Mesa RADV PS5 + PS5 SDK
   - TOTK lifter (recomp/), romfs_index.py, shader & prompt tools, install-side runtime .c & headers
   - Custom TOTK PS5 branding (icon0.png, 4K BC7 pic0/pic1.dds, param.json for PPSA99199)
-  - CLI + PyQt6 GUI entrypoint (AppRun)
+  - Headless CLI entrypoint (AppRun -> builder.cli "$@"; GUI lives in PS5RecompHub)
 """
 
 from __future__ import annotations
@@ -107,7 +107,6 @@ PYTHON_STANDALONE_URL = (
 )
 PYTHON_STANDALONE_SHA256 = "f2d2199eb25880e07863b391cf7124e7ffa1338b0d65600dfcec117c4223a7fb"
 BUNDLED_PACKAGES = [
-    "PyQt6==6.12.1",
     "Pillow>=10.4.0",
     "capstone==5.0.9",
     "lz4==4.4.5",
@@ -135,10 +134,10 @@ def copy_clean_tree(src: Path, dst: Path, ignore_fn=None) -> None:
 
 
 def _prepare_standalone_python() -> Path:
-    """Download & cache CPython 3.13 standalone with PyQt6 + all lifter wheels."""
+    """Download & cache CPython 3.13 standalone with headless lifter/builder wheels (no PyQt6)."""
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    env_dir = CACHE_DIR / "python313-env"
-    marker = env_dir / ".totk_pkgs_ready_v3"
+    env_dir = CACHE_DIR / "python313-env-headless"
+    marker = env_dir / ".totk_pkgs_ready_v4_headless"
     if marker.is_file() and (env_dir / "bin" / "python3").is_file():
         return env_dir
 
@@ -191,11 +190,11 @@ def stage_appdir() -> Path:
     bundle = app_root / "kit_bundle"
     bundle.mkdir(parents=True)
 
-    # 1. Builder Python package + port_config.json
+    # 1. Builder Python package (headless: exclude legacy gui.py) + port_config.json
     copy_clean_tree(
         PROJECT_ROOT / "builder",
         app_root / "builder",
-        ignore_fn=shutil.ignore_patterns("__pycache__", "*.pyc"),
+        ignore_fn=shutil.ignore_patterns("__pycache__", "*.pyc", "gui.py"),
     )
     if (PROJECT_ROOT / "port_config.json").is_file():
         shutil.copy2(PROJECT_ROOT / "port_config.json", app_root / "port_config.json")
@@ -302,7 +301,7 @@ def stage_appdir() -> Path:
             dst_p.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(p, dst_p)
 
-    # 6. Bundle standalone CPython 3.13 + PyQt6 + Pillow + capstone + lz4 + zstandard + numpy + fontTools
+    # 6. Bundle standalone CPython 3.13 + Pillow + capstone + lz4 + zstandard + numpy + fontTools (headless; no PyQt6)
     standalone_py = _prepare_standalone_python()
     copy_clean_tree(
         standalone_py,
@@ -329,7 +328,7 @@ def stage_appdir() -> Path:
         "Exec=AppRun\n"
         "Icon=ps5-totk-builder\n"
         "Categories=Game;Utility;\n"
-        "Terminal=false\n",
+        "Terminal=true\n",
         encoding="utf-8",
     )
 
@@ -342,11 +341,7 @@ def stage_appdir() -> Path:
         'export PYTHONHOME="$APP/python"\n'
         'export PYTHONPATH="$APP"\n'
         "export PYTHONDONTWRITEBYTECODE=1\n"
-        'if [ "$#" -eq 0 ]; then\n'
-        '    exec "$APP/python/bin/python3" -s -P -m builder.gui\n'
-        "else\n"
-        '    exec "$APP/python/bin/python3" -s -P -m builder.cli "$@"\n'
-        "fi\n",
+        'exec "$APP/python/bin/python3" -s -P -m builder.cli "$@"\n',
         encoding="utf-8",
     )
     apprun.chmod(apprun.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)

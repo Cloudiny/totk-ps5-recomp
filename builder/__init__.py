@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-__version__ = "0.1.13"
+__version__ = "0.1.14"
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
@@ -25,6 +25,13 @@ DEFAULT_PORT_CONFIG: dict[str, Any] = {
     "c_prefix": "totk",
     "github_repo": "Cloudiny/totk-ps5-recomp",
     "flexible_memory_bytes": 754974720,
+    "has_gui": False,
+    "headless": True,
+    "supports_framegen": True,
+    "supports_fps_hud": True,
+    "supports_hud_position": False,
+    "supports_mods": True,
+    "gamebanana_game_id": 7617,
 }
 
 

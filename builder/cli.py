@@ -171,6 +171,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional custom PS5 sce_sys artwork folder (icon0.png, pic0.dds, pic1.dds, param.json)",
     )
+    parser.add_argument(
+        "--eboot-only",
+        action="store_true",
+        help="Build eboot.bin + sce_sys + totk.ini only (skip RomFS packing, prompts, and shader pre-translation)",
+    )
     parser.add_argument("--runtime-lib", type=Path, default=None, help="Prebuilt libtotkrt_ps5.a path")
     parser.add_argument("--jobs", type=int, default=8, help="Parallel compile jobs")
 
@@ -288,6 +293,7 @@ def main(argv: list[str] | None = None) -> int:
             fps_limit=args.fps_limit,
             art_dir=args.art_dir.resolve() if args.art_dir else None,
             obj_cache_dir=args.obj_cache_dir.resolve() if args.obj_cache_dir else None,
+            eboot_only=args.eboot_only,
         )
 
     if args.deploy_ftp:

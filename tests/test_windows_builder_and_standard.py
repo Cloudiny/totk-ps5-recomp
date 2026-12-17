@@ -349,3 +349,49 @@ def test_exefs_fail_fast_zstd_streaming_and_rootfs_marker_guard(tmp_path: Path) 
             rootfs_sha256=sha_file,
             package_manifest=manifest,
         )
+
+
+def test_v0_1_14_headless_port_contract_and_wsl_entry(tmp_path: Path, monkeypatch) -> None:
+    """Verify v0.1.14 headless Port Contract, --eboot-only CLI flag, and PS5RecompHub wsl_entry compatibility."""
+    from builder import PORT_CONFIG, __version__, cli, wsl_entry
+    from scripts import make_appimage
+
+    assert __version__ == "0.1.14"
+    assert PORT_CONFIG["has_gui"] is False
+    assert PORT_CONFIG["headless"] is True
+    assert PORT_CONFIG["supports_framegen"] is True
+    assert PORT_CONFIG["supports_fps_hud"] is True
+    assert PORT_CONFIG["supports_mods"] is True
+    assert PORT_CONFIG["gamebanana_game_id"] == 7617
+
+    # Headless AppImage must not bundle PyQt6
+    assert not any(p.lower().startswith("pyqt6") for p in make_appimage.BUNDLED_PACKAGES)
+
+    # --eboot-only CLI flag is accepted
+    parsed = cli.build_arg_parser().parse_args(["--exefs", "/tmp/exefs", "--eboot-only"])
+    assert parsed.eboot_only is True
+
+    # Already-Linux paths short-circuit without calling wslpath
+    def _boom(_p: str) -> str:
+        raise AssertionError("wslpath should not be called for already-Linux paths")
+
+    assert wsl_entry.convert_win_to_wsl("/home/ps5builder/out", wslpath_fn=_boom) == "/home/ps5builder/out"
+
+    # Dynamic PS5_UNIVERSAL_WSL_MARKER_PATH / PS5_UNIVERSAL_WSL_MARKER support
+    custom_marker = tmp_path / "ps5recomp-hub-v2"
+    custom_marker.write_text("ps5recomp-hub-v2\n", encoding="ascii")
+    monkeypatch.setenv("PS5_UNIVERSAL_WSL_MARKER_PATH", str(custom_marker))
+    monkeypatch.setenv("PS5_UNIVERSAL_WSL_MARKER", "ps5recomp-hub-v2")
+    monkeypatch.setenv("PS5_UNIVERSAL_WSL_USER", "ps5builder")
+    monkeypatch.setenv("PS5_UNIVERSAL_SDK_DIR", str(tmp_path / "sdk"))
+    (tmp_path / "sdk" / "kit").mkdir(parents=True)
+    (tmp_path / "sdk" / "kit" / "kit.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(wsl_entry.platform, "release", lambda: "5.15.167.4-microsoft-standard-WSL2")
+    monkeypatch.setattr(wsl_entry.platform, "machine", lambda: "x86_64")
+    monkeypatch.setattr(wsl_entry.shutil, "which", lambda _name: "/usr/bin/true")
+    called: list[list[str]] = []
+    monkeypatch.setattr(cli, "main", lambda args: (called.append(list(args)) or 0))
+
+    rc = wsl_entry.dispatch(["--out", "/home/ps5builder/out", "--eboot-only"])
+    assert rc == 0
+    assert called == [["--out", "/home/ps5builder/out", "--eboot-only"]]

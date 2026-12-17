@@ -27,7 +27,7 @@ from .deploy import PS5_LAYOUT_TEXT
 
 TITLE_ID = "PPSA99199"
 CONTENT_ID = "UP9000-PPSA99199_00-PS5TOTKRECOMP001"
-DEFAULT_PS5_XLATE_ID = "7f4216ce85b6de657221eda09f48870e00f71fb520e465b10182667918f8d9a2"
+DEFAULT_PS5_XLATE_ID = "66331f8b769a63f2301b19630df9292ae7e91e5f0022a264f00d2dd76d3d36b2"
 
 SKIP_RT_FILES = {
     "platform/linux.c",
@@ -1055,6 +1055,7 @@ def build_full_ps5_game(
     fps_limit: str | int = 60,
     art_dir: Path | None = None,
     obj_cache_dir: Path | None = None,
+    eboot_only: bool = False,
 ) -> Path:
     t0 = time.time()
     work_dir.mkdir(parents=True, exist_ok=True)
@@ -1065,7 +1066,11 @@ def build_full_ps5_game(
 
     _require_valid_sdk(paths)
     ver_tag, ver_num, patch_txt, hashes = detect_totk_version(paths, exefs_dir)
-    if romfs_dir is not None:
+    if eboot_only:
+        if romfs_dir is not None and not ((romfs_dir / "romfs.bin").is_file() and (romfs_dir / "index.json").is_file()):
+            packed_cand = work_dir / "romfs_packed"
+            romfs_dir = packed_cand if (packed_cand / "romfs.bin").is_file() and (packed_cand / "index.json").is_file() else None
+    elif romfs_dir is not None:
         romfs_dir = ensure_packed_romfs(romfs_dir, work_dir)
 
     romfs_sha = ""
@@ -1401,29 +1406,39 @@ def build_full_ps5_game(
     _copy_file_safe(paths.kit / "title" / "sce_module" / "libc.prx", sce_mod_out / "libc.prx")
     stage_ps5_sce_sys(paths, sce_sys_out, art_dir=art_dir)
 
-    # Step 7: Stage /data/totk-ps5/ payload (exefs, romfs.bin, romfs-index.bin, PS prompts, shaders, mods, PS5 totk.ini)
-    stage_game_payload(exefs_dir, romfs_dir, data_out)
-    if idx_bin and idx_bin.is_file():
-        _copy_file_safe(idx_bin, data_out / "romfs-index.bin")
-
-    if build_prompts:
-        generate_ps5_prompts(paths, ver_tag, romfs_dir, data_out)
-
+    # Step 7: Stage /data/totk-ps5/ payload (skipped when --eboot-only for fast eboot.bin updates)
     xlate_id = DEFAULT_PS5_XLATE_ID
-    if pretranslate_shaders or (shader_src_dir and shader_src_dir.is_dir()):
-        xlate_id = pretranslate_ps5_shaders(
-            paths,
-            ver_tag,
-            romfs_dir,
-            data_out,
-            work_dir,
-            exefs_dir=exefs_dir,
-            shader_src_dir=shader_src_dir,
-            shader_list_path=shader_list_path,
-            jobs=jobs,
-        )
+    for cand_id in (
+        paths.project_root / "kit_bundle" / "linux-tools" / "totk_xlate.id",
+        paths.project_root / "build" / "xlate_mvprev" / "totk_xlate.id",
+    ):
+        if cand_id.is_file():
+            val = cand_id.read_text(encoding="utf-8").strip()
+            if val:
+                xlate_id = val
+                break
+    if not eboot_only:
+        stage_game_payload(exefs_dir, romfs_dir, data_out)
+        if idx_bin and idx_bin.is_file():
+            _copy_file_safe(idx_bin, data_out / "romfs-index.bin")
 
-    stage_ps5_mods(mods, data_out)
+        if build_prompts:
+            generate_ps5_prompts(paths, ver_tag, romfs_dir, data_out)
+
+        if pretranslate_shaders or (shader_src_dir and shader_src_dir.is_dir()):
+            xlate_id = pretranslate_ps5_shaders(
+                paths,
+                ver_tag,
+                romfs_dir,
+                data_out,
+                work_dir,
+                exefs_dir=exefs_dir,
+                shader_src_dir=shader_src_dir,
+                shader_list_path=shader_list_path,
+                jobs=jobs,
+            )
+
+        stage_ps5_mods(mods, data_out)
 
     write_ps5_totk_ini(
         data_out,
