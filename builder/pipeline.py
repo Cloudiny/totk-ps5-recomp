@@ -298,7 +298,12 @@ def build_runtime_archive(paths: KitPaths, out_lib: Path, work_dir: Path) -> Pat
 
     objs.extend(sorted(str(p) for p in (paths.kit / "obj").glob("opus_*.o")))
 
-    ar_bin = shutil.which("llvm-ar") or shutil.which("ar")
+    kit_llvm_ar = paths.tools / "llvm-ar"
+    ar_bin = (
+        str(kit_llvm_ar)
+        if kit_llvm_ar.is_file()
+        else (shutil.which("llvm-ar") or shutil.which("ar"))
+    )
     if not ar_bin:
         raise RuntimeError("Neither llvm-ar nor ar found on PATH")
     if out_lib.exists():

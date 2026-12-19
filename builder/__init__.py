@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-__version__ = "0.1.14"
+__version__ = "0.1.15"
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 

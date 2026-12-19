@@ -356,7 +356,7 @@ def test_v0_1_14_headless_port_contract_and_wsl_entry(tmp_path: Path, monkeypatc
     from builder import PORT_CONFIG, __version__, cli, wsl_entry
     from scripts import make_appimage
 
-    assert __version__ == "0.1.14"
+    assert __version__ == "0.1.15"
     assert PORT_CONFIG["has_gui"] is False
     assert PORT_CONFIG["headless"] is True
     assert PORT_CONFIG["supports_framegen"] is True
