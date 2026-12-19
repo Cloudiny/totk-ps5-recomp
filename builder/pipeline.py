@@ -10,6 +10,7 @@ Supports:
 
 from __future__ import annotations
 
+import gc
 import hashlib
 import json
 import os
@@ -421,6 +422,60 @@ _RUNTIME_HOT_SYMS = [
     "plat_mutex_lock_shared",
     "plat_mutex_unlock_shared",
 ]
+
+
+def _read_mem_available_mib(meminfo_text: str | None = None) -> int | None:
+    """Return Linux MemAvailable in MiB from /proc/meminfo (or None if unavailable)."""
+    if meminfo_text is None:
+        p = Path("/proc/meminfo")
+        if not p.is_file():
+            return None
+        try:
+            meminfo_text = p.read_text(encoding="ascii", errors="ignore")
+        except OSError:
+            return None
+    for line in meminfo_text.splitlines():
+        if line.startswith("MemAvailable:"):
+            parts = line.split()
+            if len(parts) >= 2 and parts[1].isdigit():
+                return int(parts[1]) // 1024
+    return None
+
+
+def cap_compile_jobs_for_memory(
+    requested_jobs: int,
+    *,
+    budget_mib: int = 768,
+    reserve_mib: int = 1024,
+    meminfo_text: str | None = None,
+) -> int:
+    """Cap parallel clang jobs using post-codegen MemAvailable (Golden Rule §12c)."""
+    req = max(1, int(requested_jobs))
+    avail_mib = _read_mem_available_mib(meminfo_text)
+    if avail_mib is None:
+        return req
+    usable_mib = max(0, avail_mib - max(0, int(reserve_mib)))
+    max_by_mem = max(1, usable_mib // max(1, int(budget_mib)))
+    return max(1, min(req, max_by_mem))
+
+
+def order_chunks_lpt(
+    items: list[tuple[str, Path]],
+    hot_chunks: set[Path],
+) -> list[tuple[str, Path]]:
+    """Sort lifted C chunks by estimated compile cost descending (LPT, Golden Rule §12c)."""
+
+    def _weight(item: tuple[str, Path]) -> tuple[int, str]:
+        _mod, src = item
+        try:
+            sz = src.stat().st_size
+        except OSError:
+            sz = 0
+        # -O3 hot chunks take ~2x longer than -O2 chunks of identical byte size
+        est = sz * (2 if src in hot_chunks else 1)
+        return (-est, src.as_posix())
+
+    return sorted(items, key=_weight)
 
 
 def score_hot_chunks(
@@ -1174,6 +1229,16 @@ def build_full_ps5_game(
         hot_order.write_text("\n".join(hot_syms) + "\n", encoding="utf-8")
         print(f"[ps5-totk] Hot-chunk profile: {len(hot_chunks)} -O3 chunks, {len(hot_syms)} ordered symbols -> {hot_order.name}")
 
+        # Golden Rule §12c: reclaim Python buffers after codegen/scoring, then size clang jobs from live MemAvailable.
+        gc.collect()
+        avail_mib = _read_mem_available_mib()
+        compile_jobs = cap_compile_jobs_for_memory(jobs, budget_mib=768, reserve_mib=1024)
+        if compile_jobs != max(1, int(jobs)):
+            print(
+                f"[ps5-totk] Memory-aware compile jobs: {compile_jobs} "
+                f"(requested={jobs}, MemAvailable={avail_mib} MiB, budget=768 MiB/worker)"
+            )
+
         obj_root = work_dir / "obj"
         env_obj_cache = os.environ.get("TOTK_OBJ_CACHE_DIR", "").strip()
         cache_dir = obj_cache_dir or (Path(env_obj_cache).expanduser().resolve() if env_obj_cache else None)
@@ -1208,7 +1273,7 @@ def build_full_ps5_game(
             f"rtflags = {' '.join(cmd_quote(f) for f in rt_flags)}",
             "",
             "pool gen",
-            f"  depth = {max(1, jobs)}",
+            f"  depth = {compile_jobs}",
             "",
             "rule cc_gen",
             cc_gen_cmd,
@@ -1234,16 +1299,17 @@ def build_full_ps5_game(
 
         compiled_objs: list[Path] = []
 
-        for mod in mod_names:
-            for src in chunk_files(gen_dir, mod):
-                obj = obj_root / mod / f"{src.stem}.o"
-                obj.parent.mkdir(parents=True, exist_ok=True)
-                compiled_objs.append(obj)
-                rule = "cc_gen_hot" if src in hot_chunks else "cc_gen"
-                ninja_lines += [
-                    f"build {ninja_esc(obj)}: {rule} {ninja_esc(src)}",
-                    "  pool = gen",
-                ]
+        # Golden Rule §12c: schedule heaviest (-O3 / largest byte size) chunks first (LPT) to avoid long-tail compiles.
+        lifted_items = [(mod, src) for mod in mod_names for src in chunk_files(gen_dir, mod)]
+        for mod, src in order_chunks_lpt(lifted_items, hot_chunks):
+            obj = obj_root / mod / f"{src.stem}.o"
+            obj.parent.mkdir(parents=True, exist_ok=True)
+            compiled_objs.append(obj)
+            rule = "cc_gen_hot" if src in hot_chunks else "cc_gen"
+            ninja_lines += [
+                f"build {ninja_esc(obj)}: {rule} {ninja_esc(src)}",
+                "  pool = gen",
+            ]
 
         install_srcs = [prepare_ps5_install_src(paths.runtime_dir / name, work_dir) for name in sorted(INSTALL_SIDE)] + [
             modules_c
@@ -1259,9 +1325,9 @@ def build_full_ps5_game(
 
         bundled_ninja = paths.python_bin.parent / "ninja"
         ninja_bin = str(bundled_ninja) if bundled_ninja.is_file() else (shutil.which("ninja") or "ninja")
-        print(f"[ps5-totk] Compiling {len(compiled_objs)} PS5 objects with {ninja_bin} -j {jobs}...")
+        print(f"[ps5-totk] Compiling {len(compiled_objs)} PS5 objects with {ninja_bin} -j {compile_jobs}...")
         t_cc = time.time()
-        res = subprocess.run([ninja_bin, "-f", str(ninja_path), "-j", str(jobs)], cwd=str(work_dir))
+        res = subprocess.run([ninja_bin, "-f", str(ninja_path), "-j", str(compile_jobs)], cwd=str(work_dir))
         if res.returncode != 0:
             raise RuntimeError(f"ninja compile failed with exit code {res.returncode}")
         print(f"[ps5-totk] Compiled {len(compiled_objs)} objects in {time.time() - t_cc:.1f}s")

@@ -395,3 +395,35 @@ def test_v0_1_14_headless_port_contract_and_wsl_entry(tmp_path: Path, monkeypatc
     rc = wsl_entry.dispatch(["--out", "/home/ps5builder/out", "--eboot-only"])
     assert rc == 0
     assert called == [["--out", "/home/ps5builder/out", "--eboot-only"]]
+
+
+def test_rule_12c_mem_available_jobs_and_lpt_chunk_ordering(tmp_path: Path) -> None:
+    """Verify Golden Rule §12c: MemAvailable job capping and LPT (largest/-O3 first) chunk ordering."""
+    from builder.pipeline import cap_compile_jobs_for_memory, order_chunks_lpt
+
+    # 9.7 GiB WSL2 host (9932 MiB MemAvailable) -> (9932 - 1024) // 768 = 11 -> honors requested=6 or 8
+    mem_9_7g = "MemTotal:       10170368 kB\nMemAvailable:   10170368 kB\n"
+    assert cap_compile_jobs_for_memory(6, meminfo_text=mem_9_7g) == 6
+    assert cap_compile_jobs_for_memory(8, meminfo_text=mem_9_7g) == 8
+
+    # Tight 4 GiB MemAvailable -> (4096 - 1024) // 768 = 4 -> caps requested=8 down to 4
+    mem_4g = "MemTotal:        8388608 kB\nMemAvailable:    4194304 kB\n"
+    assert cap_compile_jobs_for_memory(8, meminfo_text=mem_4g) == 4
+
+    # Ultra-low 1 GiB MemAvailable -> never drops below 1
+    mem_1g = "MemTotal:        2097152 kB\nMemAvailable:    1048576 kB\n"
+    assert cap_compile_jobs_for_memory(8, meminfo_text=mem_1g) == 1
+
+    # LPT ordering: hot -O3 chunk (weighted 2x) and largest -O2 chunk scheduled before tiny chunks
+    small = tmp_path / "main_0001.c"
+    medium_hot = tmp_path / "main_0002.c"
+    large_cold = tmp_path / "main_0003.c"
+    small.write_bytes(b"a" * 100)
+    medium_hot.write_bytes(b"b" * 600)  # weighted 1200
+    large_cold.write_bytes(b"c" * 1000)  # weighted 1000
+
+    ordered = order_chunks_lpt(
+        [("main", small), ("main", large_cold), ("main", medium_hot)],
+        hot_chunks={medium_hot},
+    )
+    assert [src for _mod, src in ordered] == [medium_hot, large_cold, small]
