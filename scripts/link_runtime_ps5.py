@@ -39,6 +39,21 @@ PS5_SOURCES = [
     "ps5/folder_pick_ps5.c",
     "ps5/input_host_ps5.c",
     "ps5/vk_ps5_trampolines.c",
+    "ps5/port_fast_mem_ps5.c",
+    "ps5/port_clock_wrap_ps5.c",
+    "ps5/port_heap_guard_ps5.c",
+]
+
+PS5_LOWLEVEL_WRAP_FLAGS: list[str] = [
+    "--wrap=clock_gettime",
+    "--wrap=linear_context_with_opts",
+    "--wrap=ps5_heap_malloc",
+    "--wrap=ps5_heap_calloc",
+    "--wrap=ps5_heap_memalign",
+    "--wrap=ps5_heap_realloc",
+    "--wrap=ps5_heap_free",
+    "--wrap=ps5_heap_usable_size",
+    "--wrap=ps5_heap_owns",
 ]
 
 
@@ -110,6 +125,8 @@ def main() -> int:
         "-mcx16",
         "-fno-omit-frame-pointer",
         "-fno-strict-aliasing",
+        "-fno-builtin-memcmp",
+        "-fno-builtin-bcmp",
         "-DRT_CPU_LEVEL=3",
         "-Dpreserve_most=noinline",
         "-ffunction-sections",
@@ -153,7 +170,19 @@ def main() -> int:
     print(f"[link-rt] Adding {len(opus_objs)} precompiled PS5 Opus .o from kit")
 
     local_map = LINK_DIR / "local.map"
-    local_map.write_text("{\n    local:\n        fork;\n        isatty;\n};\n", encoding="utf-8")
+    local_map.write_text(
+        "{\n"
+        "    local:\n"
+        "        fork;\n"
+        "        isatty;\n"
+        "        memcmp;\n"
+        "        bcmp;\n"
+        "        __wrap_clock_gettime;\n"
+        "        __wrap_linear_context_with_opts;\n"
+        "        __wrap_ps5_heap_*;\n"
+        "};\n",
+        encoding="utf-8",
+    )
 
     lk = info["link"]
     sdk_lib = kit / "sdk" / "target" / "lib"
@@ -173,6 +202,7 @@ def main() -> int:
             "-emulated-tls",
         ]
         + ["-T", str(PROJECT_ROOT / "ps5" / "ps5-totk.ld")]
+        + PS5_LOWLEVEL_WRAP_FLAGS
         + [place(a) for a in lk["flags"]]
         + [
             "--version-script",

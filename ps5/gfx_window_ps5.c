@@ -23,6 +23,7 @@ extern void rt_log(const char *fmt, ...);
 extern const char *cfg_get(const char *name) __attribute__((weak));
 extern const char *cfg_value(const char *name) __attribute__((weak));
 extern void gfx_window_set_refresh(double hz) __attribute__((weak));
+extern void wsi_videoout_set_flip_rate(int rate) __attribute__((weak));
 
 static int g_width = 2560;
 static int g_height = 1440;
@@ -146,8 +147,13 @@ VkSurfaceKHR wsys_surface(VkInstance inst) {
     const VkDisplayModeParametersKHR *mp = &modes[pick].parameters;
     g_mode_w = g_width = (int)mp->visibleRegion.width;
     g_mode_h = g_height = (int)mp->visibleRegion.height;
+    double refresh_hz = (mp->refreshRate > 0u) ? ((double)mp->refreshRate / 1000.0) : 60.0;
+    if (wsi_videoout_set_flip_rate != NULL && !want_120 && mp->refreshRate >= 100000u) {
+        wsi_videoout_set_flip_rate(1);
+        refresh_hz *= 0.5;
+    }
     if (gfx_window_set_refresh && mp->refreshRate > 0) {
-        gfx_window_set_refresh((double)mp->refreshRate / 1000.0);
+        gfx_window_set_refresh(refresh_hz);
     }
 
     VkDisplaySurfaceCreateInfoKHR ci;

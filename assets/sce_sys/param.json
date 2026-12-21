@@ -20,7 +20,9 @@
     ]
   },
   "kernel": {
-    "flexibleMemorySize": 754974720
+    "cpuPageTableSize": 134217728,
+    "flexibleMemorySize": 754974720,
+    "gpuPageTableSize": 67108864
   },
   "localizedParameters": {
     "defaultLanguage": "en-US",

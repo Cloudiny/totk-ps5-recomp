@@ -43,6 +43,7 @@ extern int32_t sceUserServiceGetInitialUser(int32_t *user_id);
 extern int32_t sceUserServiceGetUserName(int32_t user_id, char *user_name, size_t size);
 extern int32_t scePthreadGetprio(pthread_t thread, int *prio);
 extern int32_t scePthreadSetprio(pthread_t thread, int prio);
+extern int scePthreadGetthreadid(void);
 extern void rt_log(const char *fmt, ...);
 extern const char *cfg_get(const char *name) __attribute__((weak));
 extern void *kern_cpu(void) __attribute__((weak));
@@ -507,8 +508,19 @@ static uint64_t ps5_nth_core_pair_mask(uint64_t ccx_mask, int idx) {
 
 static uint64_t g_start_ns = 0;
 static volatile int32_t g_init_state = 0;
+/* Frozen ONCE inside ps5_early_ctor() before ANY secondary thread is created;
+ * never mutate wake_one after threads can sleep in _umtx_op (prevents lost-wakeup deadlocks). */
+static int g_lock_wake_one = 1;
+
+static int ps5_map_plat_prio(int prio);
 
 __attribute__((constructor)) static void ps5_early_ctor(void) {
+    const char *wake_env = getenv("TOTK_PS5_WAKE_ONE");
+    if (wake_env && strcmp(wake_env, "0") == 0) {
+        g_lock_wake_one = 0;
+    } else {
+        g_lock_wake_one = 1;
+    }
     sceKernelDebugOutText(0, "[totk-ps5] BOOT: eboot constructor entered\n");
     ps5_klog_capture_stderr("[totk-ps5] ");
     setenv("MESA_SHADER_CACHE_MAX_SIZE", "10G", 0);
@@ -547,14 +559,10 @@ struct PlatThread {
     int detached;
 };
 
-static _Thread_local uint32_t tl_tid = 0;
-static volatile uint32_t g_next_tid = 1;
-
 uint32_t plat_thread_id(void) {
-    if (!tl_tid) {
-        tl_tid = __atomic_fetch_add(&g_next_tid, 1, __ATOMIC_RELAXED);
-    }
-    return tl_tid;
+    /* Avoid _Thread_local (-femulated-tls mutex) on hot paths and signal handlers. */
+    int tid = scePthreadGetthreadid();
+    return (tid > 0) ? (uint32_t)tid : (uint32_t)(uintptr_t)pthread_self();
 }
 
 static void *thread_trampoline(void *p) {
@@ -622,21 +630,61 @@ PlatThread *plat_thread_new_ex(PlatThreadFn fn, void *arg, const char *name, siz
         pthread_set_name_np(t->pt, name);
     }
     const char *ccx_env = ps5_cfg_or_env("TOTK_PS5_CCX");
-    if (!(ccx_env && strcmp(ccx_env, "0") == 0) && name) {
+    int ccx_mode = 1;
+    if (ccx_env && ccx_env[0]) {
+        ccx_mode = atoi(ccx_env);
+    }
+    if (ccx_mode != 0 && name) {
+        uint64_t ccx_big = (__builtin_popcountll(g_l3_mask[0]) >= __builtin_popcountll(g_l3_mask[1]))
+                               ? g_l3_mask[0]
+                               : g_l3_mask[1];
+        uint64_t ccx_bg = (ccx_big == g_l3_mask[0]) ? g_l3_mask[1] : g_l3_mask[0];
+        if (!ccx_bg) ccx_bg = ccx_big;
+        /* TOTK_PS5_CCX=2: co-pin vk replay/recorder on the 4-core L3 CCX
+         * alongside guest* producer threads to eliminate cross-CCX Infinity Fabric bouncing.
+         * TOTK_PS5_CCX=1 (default): keep vk replay/recorder on dedicated core pairs of CCX1. */
+        uint64_t ccx_vk = (ccx_mode == 2) ? ccx_big : g_l3_mask[1];
+
         uint64_t pin_mask = 0;
+        int prio_override = -999;
         if (strncmp(name, "guest", 5) == 0 || strncmp(name, "core", 4) == 0) {
             pin_mask = g_l3_mask[0];
-        } else if (strcmp(name, "vk replay") == 0) {
-            pin_mask = ps5_nth_core_pair_mask(g_l3_mask[1], 0);
+        } else if (strcmp(name, "vk replay") == 0 || strcmp(name, "replay slices") == 0) {
+            pin_mask = (ccx_mode == 2) ? ccx_vk : ps5_nth_core_pair_mask(ccx_vk, 0);
+            prio_override = PLAT_PRIO_ABOVE_NORMAL;
         } else if (strcmp(name, "vk recorder") == 0) {
-            pin_mask = ps5_nth_core_pair_mask(g_l3_mask[1], 1);
-        } else if (strcmp(name, "vk present") == 0 ||
-                   strcmp(name, "vk completion") == 0 ||
-                   strcmp(name, "ps5-audio") == 0) {
-            pin_mask = g_l3_mask[1];
+            pin_mask = (ccx_mode == 2) ? ccx_vk : ps5_nth_core_pair_mask(ccx_vk, 1);
+            prio_override = PLAT_PRIO_ABOVE_NORMAL;
+        } else if (strcmp(name, "vk present") == 0 || strcmp(name, "vk fg display") == 0 || strcmp(name, "vsync") == 0) {
+            pin_mask = ccx_bg;
+            prio_override = PLAT_PRIO_HIGHEST;
+        } else if (strcmp(name, "vk completion") == 0 || strcmp(name, "ps5-audio") == 0 ||
+                   strcmp(name, "audio-out") == 0 || strcmp(name, "audren") == 0) {
+            pin_mask = ccx_bg;
+            prio_override = PLAT_PRIO_ABOVE_NORMAL;
+        } else if (strcmp(name, "prewarm") == 0 ||
+                   strcmp(name, "shader prewarm") == 0 ||
+                   strcmp(name, "shader prepare") == 0 ||
+                   strcmp(name, "use preload") == 0 ||
+                   strcmp(name, "xlate") == 0 ||
+                   strcmp(name, "movie") == 0 ||
+                   strcmp(name, "save commit") == 0 ||
+                   strcmp(name, "quicksave") == 0 ||
+                   strcmp(name, "flight dump") == 0 ||
+                   strcmp(name, "playtime") == 0 ||
+                   strcmp(name, "perfmon") == 0 ||
+                   strncmp(name, "pipe", 4) == 0 ||
+                   strcmp(name, "lib prebuild") == 0 ||
+                   strstr(name, "astc") != NULL ||
+                   strstr(name, "mem trim") != NULL) {
+            pin_mask = ccx_bg;
+            prio_override = PLAT_PRIO_BELOW_NORMAL;
         }
         if (pin_mask) {
             scePthreadSetaffinity(t->pt, pin_mask);
+        }
+        if (prio_override != -999) {
+            scePthreadSetprio(t->pt, ps5_map_plat_prio(prio_override));
         }
     }
     __atomic_fetch_add(&g_wd_threads_created, 1, __ATOMIC_RELAXED);
@@ -974,96 +1022,30 @@ void plat_sleep_ms(uint32_t ms) {
     ps5_usleep_ns((uint64_t)ms * 1000000ull);
 }
 
-/* ---- Locks & Condition Variables (inline single-word _umtx_op SRW & seq condvar) ---- */
+/* ---- Locks & Condition Variables (inline single-word _umtx_op wake-one RW lock & seq condvar) ---- */
 _Static_assert(sizeof(PlatMutex) >= sizeof(uint32_t), "PlatMutex size");
 _Static_assert(sizeof(PlatCond) >= sizeof(uint32_t), "PlatCond size");
 
+#define PORT_LK_WAIT(addr, val) _umtx_op((void *)(uintptr_t)(addr), UMTX_OP_WAIT_UINT_PRIVATE, (val), NULL, NULL)
+#define PORT_LK_WAKE(addr, cnt) _umtx_op((void *)(uintptr_t)(addr), UMTX_OP_WAKE_PRIVATE, (uint32_t)(cnt), NULL, NULL)
+#define PORT_LK_PAUSE() _mm_pause()
+#include "port_lock_ps5.h"
+
 typedef volatile uint32_t __attribute__((__may_alias__)) ps5_u32_v;
-#define MTX_W(m) ((ps5_u32_v *)&(m)->p)
+#define MTX_W(m) ((port_u32_v *)&(m)->p)
 #define CV_W(c) ((ps5_u32_v *)&(c)->p)
-
-#define PS5_SRW_W 0x80000000u
-#define PS5_SRW_S 0x40000000u
-#define PS5_SRW_R 0x3fffffffu
-#define PS5_SRW_SPINS 64
-
-static inline void ps5_srw_sleep(ps5_u32_v *w, uint32_t seen) {
-    if (!(seen & PS5_SRW_S) &&
-        !__atomic_compare_exchange_n(w, &seen, seen | PS5_SRW_S, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
-        return;
-    }
-    _umtx_op((void *)(uintptr_t)w, UMTX_OP_WAIT_UINT_PRIVATE, seen | PS5_SRW_S, NULL, NULL);
-}
-
-static inline void ps5_srw_wake(ps5_u32_v *w) {
-    __atomic_fetch_and(w, ~PS5_SRW_S, __ATOMIC_RELAXED);
-    _umtx_op((void *)(uintptr_t)w, UMTX_OP_WAKE_PRIVATE, 0x7fffffff, NULL, NULL);
-}
-
-static inline int hos_srw_try_lock(ps5_u32_v *w) {
-    uint32_t s = __atomic_load_n(w, __ATOMIC_RELAXED);
-    while (!(s & (PS5_SRW_W | PS5_SRW_R))) {
-        if (__atomic_compare_exchange_n(w, &s, s | PS5_SRW_W, 1, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return 1;
-    }
-    return 0;
-}
-
-static inline void hos_srw_lock(ps5_u32_v *w) {
-    for (int spin = 0;; ++spin) {
-        uint32_t s = __atomic_load_n(w, __ATOMIC_RELAXED);
-        if (!(s & (PS5_SRW_W | PS5_SRW_R))) {
-            if (__atomic_compare_exchange_n(w, &s, s | PS5_SRW_W, 1, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return;
-            continue;
-        }
-        if (spin < PS5_SRW_SPINS) _mm_pause();
-        else ps5_srw_sleep(w, s);
-    }
-}
-
-static inline void hos_srw_unlock(ps5_u32_v *w) {
-    if (__atomic_fetch_and(w, ~PS5_SRW_W, __ATOMIC_RELEASE) & PS5_SRW_S) {
-        ps5_srw_wake(w);
-    }
-}
-
-static inline int hos_srw_try_lock_shared(ps5_u32_v *w) {
-    uint32_t s = __atomic_load_n(w, __ATOMIC_RELAXED);
-    while (!(s & (PS5_SRW_W | PS5_SRW_S))) {
-        if (__atomic_compare_exchange_n(w, &s, s + 1u, 1, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return 1;
-    }
-    return 0;
-}
-
-static inline void hos_srw_lock_shared(ps5_u32_v *w) {
-    for (int spin = 0;; ++spin) {
-        uint32_t s = __atomic_load_n(w, __ATOMIC_RELAXED);
-        if (!(s & (PS5_SRW_W | PS5_SRW_S))) {
-            if (__atomic_compare_exchange_n(w, &s, s + 1u, 1, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return;
-            continue;
-        }
-        if (spin < PS5_SRW_SPINS) _mm_pause();
-        else ps5_srw_sleep(w, s);
-    }
-}
-
-static inline void hos_srw_unlock_shared(ps5_u32_v *w) {
-    uint32_t s = __atomic_sub_fetch(w, 1u, __ATOMIC_RELEASE);
-    if (!(s & PS5_SRW_R) && (s & PS5_SRW_S)) {
-        ps5_srw_wake(w);
-    }
-}
 
 void plat_mutex_init(PlatMutex *m) {
     m->p = NULL;
     __atomic_store_n(MTX_W(m), 0u, __ATOMIC_RELAXED);
 }
 
-void plat_mutex_lock(PlatMutex *m) { hos_srw_lock(MTX_W(m)); }
-int plat_mutex_trylock(PlatMutex *m) { return hos_srw_try_lock(MTX_W(m)); }
-void plat_mutex_unlock(PlatMutex *m) { hos_srw_unlock(MTX_W(m)); }
-void plat_mutex_lock_shared(PlatMutex *m) { hos_srw_lock_shared(MTX_W(m)); }
-int plat_mutex_trylock_shared(PlatMutex *m) { return hos_srw_try_lock_shared(MTX_W(m)); }
-void plat_mutex_unlock_shared(PlatMutex *m) { hos_srw_unlock_shared(MTX_W(m)); }
+void plat_mutex_lock(PlatMutex *m) { port_lk_lock(MTX_W(m), g_lock_wake_one); }
+int plat_mutex_trylock(PlatMutex *m) { return port_lk_trylock(MTX_W(m)); }
+void plat_mutex_unlock(PlatMutex *m) { port_lk_unlock(MTX_W(m), g_lock_wake_one); }
+void plat_mutex_lock_shared(PlatMutex *m) { port_lk_lock_shared(MTX_W(m), g_lock_wake_one); }
+int plat_mutex_trylock_shared(PlatMutex *m) { return port_lk_trylock_shared(MTX_W(m)); }
+void plat_mutex_unlock_shared(PlatMutex *m) { port_lk_unlock_shared(MTX_W(m), g_lock_wake_one); }
 
 void plat_cond_init(PlatCond *c) {
     c->p = NULL;
