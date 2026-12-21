@@ -363,6 +363,11 @@ def test_v0_1_14_headless_port_contract_and_wsl_entry(tmp_path: Path, monkeypatc
     assert PORT_CONFIG["supports_fps_hud"] is True
     assert PORT_CONFIG["supports_mods"] is True
     assert PORT_CONFIG["gamebanana_game_id"] == 7617
+    assert PORT_CONFIG["default_res"] == "2560x1440"
+    assert PORT_CONFIG["default_fps_cap"] == 60
+    assert PORT_CONFIG["default_framegen"] == "fsr3"
+    assert PORT_CONFIG["default_fps_hud"] is True
+    assert PORT_CONFIG["default_hud_pos"] == "top_right"
 
     # Headless AppImage must not bundle PyQt6
     assert not any(p.lower().startswith("pyqt6") for p in make_appimage.BUNDLED_PACKAGES)

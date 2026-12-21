@@ -32,6 +32,11 @@ DEFAULT_PORT_CONFIG: dict[str, Any] = {
     "supports_hud_position": False,
     "supports_mods": True,
     "gamebanana_game_id": 7617,
+    "default_res": "2560x1440",
+    "default_fps_cap": 60,
+    "default_framegen": "fsr3",
+    "default_fps_hud": True,
+    "default_hud_pos": "top_right",
 }
 
 
