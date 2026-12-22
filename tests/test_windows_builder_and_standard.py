@@ -432,3 +432,85 @@ def test_rule_12c_mem_available_jobs_and_lpt_chunk_ordering(tmp_path: Path) -> N
         hot_chunks={medium_hot},
     )
     assert [src for _mod, src in ordered] == [medium_hot, large_cold, small]
+
+
+def test_nup_container_and_game_flag_resolution(tmp_path: Path) -> None:
+    """Verify unencrypted .nup container unpacking (--nup / --decrypted-dump), caching, and case-insensitive ExeFS/RomFS."""
+    import hashlib
+    import struct
+    from builder import cli, nup_unpack, wsl_entry
+    from builder.pipeline import resolve_game_input
+
+    assert "--nup" in wsl_entry.PATH_FLAGS
+    assert "--decrypted-dump" in wsl_entry.PATH_FLAGS
+    parsed = cli.build_arg_parser().parse_args(["--nup", "/tmp/totk.nup"])
+    assert parsed.decrypted_dump == Path("/tmp/totk.nup")
+
+    # 1. Case-insensitive nested ExeFS/ + RomFS/
+    nested = tmp_path / "dump_root" / "0100F2C0115B6000"
+    (nested / "ExeFS").mkdir(parents=True)
+    (nested / "RomFS").mkdir(parents=True)
+    (nested / "ExeFS" / "main").write_bytes(b"MAIN_BIN")
+    ex_dir, rm_dir = resolve_game_input(tmp_path / "dump_root", tmp_path / "work1")
+    assert ex_dir == (nested / "ExeFS").resolve()
+    assert rm_dir == (nested / "RomFS").resolve()
+
+    # 2. Synthetic valid NUP\x01 container with exefs/main + romfs/hello.txt
+    main_bytes = b"TOTK_MAIN_DATA!!"  # 16 bytes
+    rom_bytes = b"HELLO_ROMFS_DATA"   # 16 bytes
+    pool = b"exefsromfsmainhello.txt"
+    # dirs: 0=root(""), 1=exefs, 2=romfs; files: 0=main (child idx 3), 1=hello.txt (child idx 4)
+    dir_count = 3
+    file_count = 2
+    children = struct.pack("<IIII", 1, 2, dir_count + 0, dir_count + 1)
+
+    needed = nup_unpack.TOC_HEADER_SIZE + nup_unpack.PACKAGE_SIZE + dir_count * nup_unpack.DIR_SIZE + file_count * nup_unpack.FILE_SIZE
+    pool_off = needed + len(children)
+    toc_len = pool_off + len(pool)
+    toc_off = nup_unpack.SUPER_SIZE
+    blob_off = (toc_off + toc_len + 15) & ~15
+    ext0_off = blob_off
+    ext1_off = (ext0_off + len(main_bytes) + 15) & ~15
+    file_size = ext1_off + len(rom_bytes)
+
+    toc_hdr = struct.pack("<IIQQQQQ", nup_unpack.TOC_MAGIC, 1, dir_count, file_count, pool_off, len(pool), 0)
+    pkg_rec = struct.pack("<QIIIIBBHIQI", 0x0100F2C0115B6000, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0).ljust(nup_unpack.PACKAGE_SIZE, b"\x00")
+    dir0 = struct.pack("<IIIIQ", 0, 0, 0, 2, 0)     # root -> children[0..1] (exefs, romfs)
+    dir1 = struct.pack("<IIIIQ", 0, 5, 2, 1, 0)     # exefs -> children[2] (file 0: main)
+    dir2 = struct.pack("<IIIIQ", 5, 5, 3, 1, 0)     # romfs -> children[3] (file 1: hello.txt)
+    file0 = struct.pack("<IIQQQ32sBBH12s", 10, 4, len(main_bytes), ext0_off, len(main_bytes), hashlib.sha256(main_bytes).digest(), 0, 0, 0, b"\x00" * 12)
+    file1 = struct.pack("<IIQQQ32sBBH12s", 14, 9, len(rom_bytes), ext1_off, len(rom_bytes), hashlib.sha256(rom_bytes).digest(), 0, 0, 0, b"\x00" * 12)
+    toc = toc_hdr + pkg_rec + dir0 + dir1 + dir2 + file0 + file1 + children + pool
+    assert len(toc) == toc_len
+
+    sb = (
+        b"NUP\x01"
+        + struct.pack(
+            "<HHQQ32sQQII",
+            nup_unpack.SUPER_SIZE,
+            1,
+            toc_off,
+            toc_len,
+            hashlib.sha256(toc).digest(),
+            blob_off,
+            file_size,
+            1,
+            0,
+        )
+    ).ljust(nup_unpack.SUPER_SIZE, b"\x00")
+
+    blob = b"\x00" * (blob_off - (toc_off + toc_len)) + main_bytes + b"\x00" * (ext1_off - (ext0_off + len(main_bytes))) + rom_bytes
+    nup_path = tmp_path / "totk_v143.nup"
+    nup_path.write_bytes(sb + toc + blob)
+    assert nup_path.stat().st_size == file_size
+
+    work2 = tmp_path / "work2"
+    ex2, rm2 = resolve_game_input(nup_path, work2, eboot_only=False)
+    assert (ex2 / "main").read_bytes() == main_bytes
+    assert rm2 is not None
+    assert (rm2 / "romfs.bin").read_bytes() == rom_bytes
+    assert (rm2 / "index.json").is_file()
+
+    # Cache hit on second call
+    ex2_cached, rm2_cached = resolve_game_input(nup_path, work2, eboot_only=False)
+    assert ex2_cached == ex2 and rm2_cached == rm2

@@ -544,6 +544,124 @@ def score_hot_chunks(
     return hot_chunks, ordered_syms
 
 
+def resolve_game_input(
+    game_path: Path,
+    work_dir: Path,
+    *,
+    eboot_only: bool = False,
+) -> tuple[Path, Path | None]:
+    """Resolve a decrypted TOTK dump folder or unencrypted `.nup`/`.nx` container into `(exefs_dir, romfs_dir)`.
+
+    For `.nup` / `.nx` containers, extracts `exefs/` and streams `romfs.bin` + `index.json`
+    directly via `builder.nup_unpack.unpack_container(pack=True)` into `work_dir/nup_extracted`,
+    caching across rebuilds by `(path, size, mtime, pack)`.
+    """
+    src = Path(game_path).resolve()
+    if not src.exists():
+        raise FileNotFoundError(f"Decrypted game dump not found: {src}")
+
+    nup_file: Path | None = None
+    if src.is_file():
+        if src.suffix.lower() not in (".nup", ".nx"):
+            raise ValueError(
+                f"Unsupported single-file input '{src.name}'. "
+                "Provide an already-decrypted folder (exefs/ + romfs/) or an unencrypted .nup / .nx container."
+            )
+        nup_file = src
+    elif src.is_dir():
+        # Case-insensitive directory search up to 2 levels deep for exefs/ (+ romfs/)
+        exefs_found: Path | None = None
+        romfs_found: Path | None = None
+        queue: list[tuple[Path, int]] = [(src, 0)]
+        while queue:
+            cur, depth = queue.pop(0)
+            try:
+                children = sorted(cur.iterdir(), key=lambda p: p.name.lower())
+            except OSError:
+                continue
+            for child in children:
+                if not child.is_dir():
+                    continue
+                low = child.name.lower()
+                if low == "exefs" and (child / "main").is_file() and exefs_found is None:
+                    exefs_found = child
+                elif low == "romfs" and romfs_found is None:
+                    romfs_found = child
+                elif depth < 2 and not low.startswith("."):
+                    queue.append((child, depth + 1))
+        if exefs_found is not None:
+            return exefs_found, romfs_found
+
+        # Fallback: directory containing a single unencrypted .nup / .nx container
+        cands = sorted(
+            p for p in src.iterdir() if p.is_file() and p.suffix.lower() in (".nup", ".nx")
+        )
+        if len(cands) == 1:
+            nup_file = cands[0]
+        else:
+            raise ValueError(
+                f"No decrypted exefs/ folder (containing 'main') or .nup/.nx container found in: {src}"
+            )
+
+    assert nup_file is not None
+    out_dir = work_dir / "nup_extracted"
+    stamp_path = out_dir / ".nup_stamp.json"
+    st = nup_file.stat()
+    want_romfs = not eboot_only
+    expected_stamp = {
+        "source": str(nup_file),
+        "size": st.st_size,
+        "mtime_ns": st.st_mtime_ns,
+        "pack_romfs": want_romfs,
+    }
+    exefs_out = out_dir / "exefs"
+    romfs_out = out_dir / "romfs"
+    if (
+        stamp_path.is_file()
+        and (exefs_out / "main").is_file()
+        and (not want_romfs or ((romfs_out / "romfs.bin").is_file() and (romfs_out / "index.json").is_file()))
+    ):
+        try:
+            prev = json.loads(stamp_path.read_text(encoding="utf-8"))
+            if (
+                prev.get("source") == expected_stamp["source"]
+                and prev.get("size") == expected_stamp["size"]
+                and prev.get("mtime_ns") == expected_stamp["mtime_ns"]
+                and (not want_romfs or prev.get("pack_romfs") is True)
+            ):
+                print(f"[ps5-totk] Reusing unpacked container from {out_dir}")
+                return exefs_out, (romfs_out if want_romfs else None)
+        except Exception:
+            pass
+
+    from . import nup_unpack
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    if want_romfs:
+        print(f"[ps5-totk] Unpacking unencrypted container ({nup_file.name}, streaming packed RomFS) -> {out_dir}...")
+        nup_unpack.unpack_container(nup_file, out_dir, select="latest", pack=True, verify=True)
+    else:
+        print(f"[ps5-totk] Unpacking ExeFS only from {nup_file.name} (--eboot-only) -> {exefs_out}...")
+        container = nup_unpack.open_container(nup_file)
+        try:
+            zstd = nup_unpack.Zstd()
+            plan = nup_unpack.install_plan(container, select="latest")
+            entries = nup_unpack.merged_entries(container, [plan["exefs"]], "exefs")
+            exefs_out.mkdir(parents=True, exist_ok=True)
+            if entries:
+                nup_unpack.extract_tree(container, zstd, None, "exefs", exefs_out, True, entries)
+        finally:
+            container.close()
+
+    if not (exefs_out / "main").is_file():
+        raise ValueError(
+            f"Unpacked container '{nup_file.name}' did not contain exefs/main. "
+            "Ensure you selected a full unencrypted TOTK dump (.nup/.nx with ExeFS + RomFS)."
+        )
+    stamp_path.write_text(json.dumps(expected_stamp, indent=2) + "\n", encoding="utf-8")
+    return exefs_out, (romfs_out if want_romfs else None)
+
+
 def ensure_packed_romfs(romfs_dir: Path | None, work_dir: Path) -> Path | None:
     """Return a RomFS directory containing romfs.bin + index.json.
 

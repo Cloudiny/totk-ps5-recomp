@@ -23,6 +23,8 @@ from builder.wsl_backend import MARKER, MARKER_PATH, USER
 # CLI flags in `builder/cli.py` whose next argument is a filesystem path.
 PATH_FLAGS = {
     "--out",
+    "--decrypted-dump",
+    "--nup",
     "--exefs",
     "--romfs",
     "--shaders",

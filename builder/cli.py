@@ -28,6 +28,7 @@ from .pipeline import (
     build_full_ps5_game,
     build_runtime_archive,
     default_kit_paths,
+    resolve_game_input,
 )
 from .shaders import download_shader_list, update_and_repack_ps5_shaders
 
@@ -98,6 +99,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--check", action="store_true", help="Verify kit & toolchain")
     parser.add_argument("--show-layout", action="store_true", help="Print exact PS5 directory layout")
     parser.add_argument("--build-runtime-lib", action="store_true", help="Build reusable libtotkrt_ps5.a only")
+    parser.add_argument(
+        "--decrypted-dump",
+        "--nup",
+        dest="decrypted_dump",
+        type=Path,
+        default=None,
+        help="Decrypted TOTK dump folder (containing exefs/ + romfs/) or unencrypted .nup / .nx container",
+    )
     parser.add_argument("--exefs", type=Path, default=None, help="Decrypted ExeFS directory (v1.4.3)")
     parser.add_argument("--romfs", type=Path, default=None, help="Decrypted RomFS directory (v1.4.3)")
     parser.add_argument("--gen-dir", type=Path, default=None, help="Existing lifted C directory")
@@ -262,8 +271,19 @@ def main(argv: list[str] | None = None) -> int:
     romfs_dir = args.romfs
 
     if not args.deploy_only:
+        if args.decrypted_dump is not None and not exefs_dir:
+            exefs_dir, resolved_romfs = resolve_game_input(
+                args.decrypted_dump.resolve(),
+                work_dir,
+                eboot_only=args.eboot_only,
+            )
+            if romfs_dir is None:
+                romfs_dir = resolved_romfs
         if not exefs_dir:
-            parser.error("Provide --exefs <decrypted_exefs_dir> (and --romfs <decrypted_romfs_dir>), or --deploy-only")
+            parser.error(
+                "Provide --decrypted-dump / --nup <decrypted_dump_dir_or_.nup> or "
+                "--exefs <decrypted_exefs_dir> (and --romfs <decrypted_romfs_dir>), or --deploy-only"
+            )
 
         shader_list_path = args.shader_list.resolve() if args.shader_list else None
         if args.download_shaders and shader_list_path is None:
