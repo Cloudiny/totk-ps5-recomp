@@ -135,6 +135,7 @@ static PFN_vkGetPhysicalDeviceFeatures pfn_vkGetPhysicalDeviceFeatures = NULL;
 static PFN_vkGetPhysicalDeviceFeatures2 pfn_vkGetPhysicalDeviceFeatures2 = NULL;
 static PFN_vkGetPhysicalDeviceFormatProperties pfn_vkGetPhysicalDeviceFormatProperties = NULL;
 static PFN_vkGetPhysicalDeviceFormatProperties2 pfn_vkGetPhysicalDeviceFormatProperties2 = NULL;
+static PFN_vkGetPhysicalDeviceImageFormatProperties pfn_vkGetPhysicalDeviceImageFormatProperties = NULL;
 static PFN_vkGetPhysicalDeviceImageFormatProperties2 pfn_vkGetPhysicalDeviceImageFormatProperties2 = NULL;
 static PFN_vkGetPhysicalDeviceMemoryProperties pfn_vkGetPhysicalDeviceMemoryProperties = NULL;
 static PFN_vkGetPhysicalDeviceMemoryProperties2 pfn_vkGetPhysicalDeviceMemoryProperties2 = NULL;
@@ -179,6 +180,7 @@ static void ps5_vk_load_instance_procs(VkInstance inst) {
     __atomic_store_n(&pfn_vkGetPhysicalDeviceFeatures2, (PFN_vkGetPhysicalDeviceFeatures2)vk_icdGetInstanceProcAddr(inst, "vkGetPhysicalDeviceFeatures2"), __ATOMIC_RELEASE);
     __atomic_store_n(&pfn_vkGetPhysicalDeviceFormatProperties, (PFN_vkGetPhysicalDeviceFormatProperties)vk_icdGetInstanceProcAddr(inst, "vkGetPhysicalDeviceFormatProperties"), __ATOMIC_RELEASE);
     __atomic_store_n(&pfn_vkGetPhysicalDeviceFormatProperties2, (PFN_vkGetPhysicalDeviceFormatProperties2)vk_icdGetInstanceProcAddr(inst, "vkGetPhysicalDeviceFormatProperties2"), __ATOMIC_RELEASE);
+    __atomic_store_n(&pfn_vkGetPhysicalDeviceImageFormatProperties, (PFN_vkGetPhysicalDeviceImageFormatProperties)vk_icdGetInstanceProcAddr(inst, "vkGetPhysicalDeviceImageFormatProperties"), __ATOMIC_RELEASE);
     __atomic_store_n(&pfn_vkGetPhysicalDeviceImageFormatProperties2, (PFN_vkGetPhysicalDeviceImageFormatProperties2)vk_icdGetInstanceProcAddr(inst, "vkGetPhysicalDeviceImageFormatProperties2"), __ATOMIC_RELEASE);
     __atomic_store_n(&pfn_vkGetPhysicalDeviceMemoryProperties, (PFN_vkGetPhysicalDeviceMemoryProperties)vk_icdGetInstanceProcAddr(inst, "vkGetPhysicalDeviceMemoryProperties"), __ATOMIC_RELEASE);
     __atomic_store_n(&pfn_vkGetPhysicalDeviceMemoryProperties2, (PFN_vkGetPhysicalDeviceMemoryProperties2)vk_icdGetInstanceProcAddr(inst, "vkGetPhysicalDeviceMemoryProperties2"), __ATOMIC_RELEASE);
@@ -1994,6 +1996,7 @@ VKAPI_ATTR void VKAPI_CALL vkDestroyInstance(VkInstance instance, const VkAlloca
         __atomic_store_n(&pfn_vkGetPhysicalDeviceFeatures2, NULL, __ATOMIC_RELEASE);
         __atomic_store_n(&pfn_vkGetPhysicalDeviceFormatProperties, NULL, __ATOMIC_RELEASE);
         __atomic_store_n(&pfn_vkGetPhysicalDeviceFormatProperties2, NULL, __ATOMIC_RELEASE);
+        __atomic_store_n(&pfn_vkGetPhysicalDeviceImageFormatProperties, NULL, __ATOMIC_RELEASE);
         __atomic_store_n(&pfn_vkGetPhysicalDeviceImageFormatProperties2, NULL, __ATOMIC_RELEASE);
         __atomic_store_n(&pfn_vkGetPhysicalDeviceMemoryProperties, NULL, __ATOMIC_RELEASE);
         __atomic_store_n(&pfn_vkGetPhysicalDeviceMemoryProperties2, NULL, __ATOMIC_RELEASE);
@@ -2328,6 +2331,15 @@ VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceFormatProperties2(VkPhysicalDevice
         if (fn) __atomic_store_n(&pfn_vkGetPhysicalDeviceFormatProperties2, fn, __ATOMIC_RELEASE);
     }
     if (fn) fn(physicalDevice, format, pFormatProperties);
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL vkGetPhysicalDeviceImageFormatProperties(VkPhysicalDevice physicalDevice, VkFormat format, VkImageType type, VkImageTiling tiling, VkImageUsageFlags usage, VkImageCreateFlags flags, VkImageFormatProperties* pImageFormatProperties) {
+    PFN_vkGetPhysicalDeviceImageFormatProperties fn = __atomic_load_n(&pfn_vkGetPhysicalDeviceImageFormatProperties, __ATOMIC_ACQUIRE);
+    if (__builtin_expect(!fn, 0)) {
+        fn = (PFN_vkGetPhysicalDeviceImageFormatProperties)ps5_vk_resolve_global_or_instance("vkGetPhysicalDeviceImageFormatProperties", 0);
+        if (fn) __atomic_store_n(&pfn_vkGetPhysicalDeviceImageFormatProperties, fn, __ATOMIC_RELEASE);
+    }
+    return fn ? fn(physicalDevice, format, type, tiling, usage, flags, pImageFormatProperties) : VK_ERROR_EXTENSION_NOT_PRESENT;
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL vkGetPhysicalDeviceImageFormatProperties2(VkPhysicalDevice physicalDevice, const VkPhysicalDeviceImageFormatInfo2* pImageFormatInfo, VkImageFormatProperties2* pImageFormatProperties) {

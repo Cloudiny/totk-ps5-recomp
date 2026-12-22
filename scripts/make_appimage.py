@@ -124,6 +124,8 @@ INSTALL_SIDE = {
     "ov_ability.c",
     "plugin_init.c",
     "freecam.c",
+    "exit_buttons.c",
+    "frame_rate.c",
 }
 
 

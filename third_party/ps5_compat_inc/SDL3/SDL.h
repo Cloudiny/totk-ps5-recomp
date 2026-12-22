@@ -23,6 +23,7 @@ typedef uint16_t Uint16;
 typedef uint32_t Uint32;
 typedef uint64_t Uint64;
 typedef uint8_t Uint8;
+typedef Uint32 SDL_InitFlags;
 
 #ifndef SDLCALL
 #define SDLCALL
@@ -103,6 +104,20 @@ typedef struct SDL_GUID {
 
 typedef struct SDL_Gamepad SDL_Gamepad;
 typedef struct SDL_Joystick SDL_Joystick;
+
+typedef enum SDL_GamepadType {
+    SDL_GAMEPAD_TYPE_UNKNOWN = 0,
+    SDL_GAMEPAD_TYPE_STANDARD,
+    SDL_GAMEPAD_TYPE_XBOX360,
+    SDL_GAMEPAD_TYPE_XBOXONE,
+    SDL_GAMEPAD_TYPE_PS3,
+    SDL_GAMEPAD_TYPE_PS4,
+    SDL_GAMEPAD_TYPE_PS5,
+    SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO,
+    SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT,
+    SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT,
+    SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR,
+} SDL_GamepadType;
 
 typedef enum SDL_GamepadButton {
     SDL_GAMEPAD_BUTTON_INVALID = -1,
@@ -216,6 +231,9 @@ bool SDL_GetBooleanProperty(SDL_PropertiesID props, const char *name, bool defau
 bool SDL_GetGamepadButton(SDL_Gamepad *gamepad, SDL_GamepadButton button);
 Sint16 SDL_GetGamepadAxis(SDL_Gamepad *gamepad, SDL_GamepadAxis axis);
 SDL_GamepadButtonLabel SDL_GetGamepadButtonLabel(SDL_Gamepad *gamepad, SDL_GamepadButton button);
+SDL_GamepadType SDL_GetGamepadType(SDL_Gamepad *gamepad);
+SDL_GamepadType SDL_GetGamepadTypeForID(SDL_JoystickID instance_id);
+const char *SDL_GetGamepadNameForID(SDL_JoystickID instance_id);
 bool SDL_GamepadHasSensor(SDL_Gamepad *gamepad, SDL_SensorType type);
 bool SDL_SetGamepadSensorEnabled(SDL_Gamepad *gamepad, SDL_SensorType type, bool enabled);
 float SDL_GetGamepadSensorDataRate(SDL_Gamepad *gamepad, SDL_SensorType type);

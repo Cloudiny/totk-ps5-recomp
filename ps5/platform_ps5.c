@@ -38,6 +38,7 @@ extern int32_t sceKernelUsleep(uint32_t microseconds);
 extern int32_t sceKernelDirectMemoryQuery(int64_t offset, int flags, void *info, size_t size);
 extern void ps5_arc4random_buf(void *buf, size_t len);
 extern int32_t sceSystemServiceHideSplashScreen(void);
+extern int32_t sceSystemServiceParamGetInt(int32_t param_id, int32_t *value) __attribute__((weak));
 extern int32_t sceUserServiceInitialize(const void *params);
 extern int32_t sceUserServiceGetInitialUser(int32_t *user_id);
 extern int32_t sceUserServiceGetUserName(int32_t user_id, char *user_name, size_t size);
@@ -1098,6 +1099,7 @@ typedef struct Ps5MemRange {
     int watch;
     uint8_t *page_state;        /* 1 byte per 4 KiB page: PG_PROT_MASK | PG_DIRTY | PG_WATCHED */
     volatile uint8_t *hw_clean; /* 1 byte per 16 KiB HW page: 1 = write-protected RO for write-watch */
+    uint8_t *hot_streak;        /* 1 byte per 16 KiB HW page: consecutive dirty resets; >=2 stays RW to avoid SIGSEGV/mprotect thrash */
 } Ps5MemRange;
 
 #define MAX_PS5_RANGES 64
@@ -1144,10 +1146,14 @@ int plat_mem_reserve(uint64_t addr, uint64_t n, int watch) {
         return 0;
     }
     uint8_t *clean = NULL;
+    uint8_t *hot = NULL;
     if (watch) {
         size_t nhw = aligned_size >> 14;
         clean = (uint8_t *)calloc(nhw, 1);
-        if (!clean) {
+        hot = (uint8_t *)calloc(nhw, 1);
+        if (!clean || !hot) {
+            free(clean);
+            free(hot);
             free(states);
             ps5_vrange_release((void *)(uintptr_t)aligned_addr, aligned_size);
             pthread_mutex_unlock(&g_mem_mu);
@@ -1161,6 +1167,7 @@ int plat_mem_reserve(uint64_t addr, uint64_t n, int watch) {
     r->watch = watch;
     r->page_state = states;
     r->hw_clean = clean;
+    r->hot_streak = hot;
     __atomic_store_n(&g_range_count, cur_n + 1, __ATOMIC_RELEASE);
     totk_ps5_klogf("[totk-ps5] plat_mem_reserve OK: 0x%llx + 0x%llx (%llu MiB, watch=%d)\n",
                    (unsigned long long)aligned_addr, (unsigned long long)aligned_size,
@@ -1400,11 +1407,13 @@ int plat_mem_state(uint64_t addr, uint64_t limit, uint64_t *end) {
     return PLAT_PROT_RW;
 }
 
-uint64_t plat_mem_written(uint64_t addr, uint64_t n, uint64_t *pages, uint64_t max, int reset) {
+uint64_t plat_mem_written(uint64_t addr, uint64_t n, uint64_t *pages, uint64_t max, int reset, int *complete) {
+    if (complete) *complete = 1;
     if (!max || !n) return 0;
     pthread_mutex_lock(&g_mem_mu);
     Ps5MemRange *r = find_range(addr);
     if (!r || !r->hw_clean || addr + n > r->base + r->size) {
+        if (complete) *complete = 0;
         pthread_mutex_unlock(&g_mem_mu);
         return UINT64_MAX;
     }
@@ -1454,12 +1463,30 @@ uint64_t plat_mem_written(uint64_t addr, uint64_t n, uint64_t *pages, uint64_t m
     }
 
     /* Pass 2 (when reset=1): arm RO + hw_clean=1 BEFORE clearing PG_DIRTY so any concurrent write before
-     * sceKernelMprotect(RO) is still reported by Pass 3, while any write after traps via SIGSEGV. */
+     * sceKernelMprotect(RO) is still reported by Pass 3, while any write after traps via SIGSEGV.
+     * Adaptive hot-page hysteresis: 16 KiB pages written on 2+ consecutive resets stay RW for up to 64
+     * resets (eliminating per-frame sceKernelMprotect TLB shootdowns + SIGSEGV kernel traps on hot
+     * dynamic uniform/vertex rings), then probe RO once to re-freeze if they cooled down. */
+    static uint64_t s_ww_queries = 0, s_ww_mprot_ro = 0, s_ww_hot_skip = 0;
+    s_ww_queries++;
     if (reset) {
         uint64_t wp_start = 0, wp_end = 0;
         for (uint64_t hp = hp0; hp < hp_lim; ++hp) {
             if (hw_prot_for_16k(r, hp) != rw_prot) continue;
-            if (__atomic_load_n(&r->hw_clean[hp], __ATOMIC_ACQUIRE) != 0) continue;
+            if (__atomic_load_n(&r->hw_clean[hp], __ATOMIC_ACQUIRE) != 0) {
+                if (r->hot_streak) r->hot_streak[hp] = 0;
+                continue;
+            }
+            if (r->hot_streak) {
+                uint8_t hs = r->hot_streak[hp];
+                if (hs < 255) hs++;
+                if (hs >= 2 && hs < 254) {
+                    r->hot_streak[hp] = hs;
+                    s_ww_hot_skip++;
+                    continue;
+                }
+                r->hot_streak[hp] = (hs >= 254) ? 1 : hs;
+            }
             uint64_t base_p = hp << 2;
             uint64_t q0 = base_p > p0 ? base_p : p0;
             uint64_t q1 = (base_p + 4u) < p1 ? (base_p + 4u) : p1;
@@ -1482,6 +1509,7 @@ uint64_t plat_mem_written(uint64_t addr, uint64_t n, uint64_t *pages, uint64_t m
                         sceKernelMprotect((void *)(uintptr_t)(r->base + (wp_start << 14)),
                                           (size_t)((wp_end - wp_start) << 14),
                                           ro_prot);
+                        s_ww_mprot_ro++;
                     }
                     wp_start = hp;
                     wp_end = hp + 1;
@@ -1492,7 +1520,15 @@ uint64_t plat_mem_written(uint64_t addr, uint64_t n, uint64_t *pages, uint64_t m
             sceKernelMprotect((void *)(uintptr_t)(r->base + (wp_start << 14)),
                               (size_t)((wp_end - wp_start) << 14),
                               ro_prot);
+            s_ww_mprot_ro++;
         }
+    }
+    if ((s_ww_queries % 50000u) == 0u) {
+        rt_log("ps5-ww: queries=%llu mprot_ro=%llu hot_skip=%llu faults=%llu",
+               (unsigned long long)s_ww_queries,
+               (unsigned long long)s_ww_mprot_ro,
+               (unsigned long long)s_ww_hot_skip,
+               (unsigned long long)__atomic_load_n(&g_wd_ww_faults, __ATOMIC_RELAXED));
     }
 
     /* Pass 3: collect dirty sub-pages inside [hp0, hp_lim) and reset PG_DIRTY (without clobbering hw_clean). */
@@ -1514,6 +1550,27 @@ uint64_t plat_mem_written(uint64_t addr, uint64_t n, uint64_t *pages, uint64_t m
         }
     }
 
+    /* If we stopped early at hp_lim because adding all dirty sub-pages of hp_lim would exceed max,
+     * fill the remaining slots up to got == max (without arming hw_clean on hp_lim) so callers using
+     * ww_next(got, &q) see got == max and continue seamlessly from pages[max - 1] + 4096. */
+    if (hp_lim < hp1 && got < max && hw_prot_for_16k(r, hp_lim) == rw_prot) {
+        uint64_t base_p = hp_lim << 2;
+        uint64_t q0 = base_p > p0 ? base_p : p0;
+        uint64_t q1 = (base_p + 4u) < p1 ? (base_p + 4u) : p1;
+        for (uint64_t sp = q0; sp < q1 && got < max; ++sp) {
+            uint8_t s = r->page_state[sp];
+            if ((s & PG_PROT_MASK) == 3u) {
+                s |= PG_WATCHED;
+                if (s & PG_DIRTY) {
+                    pages[got++] = r->base + (sp << 12);
+                    if (reset) s &= (uint8_t)~PG_DIRTY;
+                }
+                r->page_state[sp] = s;
+            }
+        }
+    }
+
+    if (complete) *complete = 1;
     pthread_mutex_unlock(&g_mem_mu);
     return got;
 }
@@ -2349,6 +2406,71 @@ void plat_ipc_close(PlatIpc *p) { free(p); }
 int plat_restart(void) { return 0; }
 int plat_spawn(const char *const *argv, const char *cwd) { (void)argv; (void)cwd; return 0; }
 int plat_restart_wait(uint32_t timeout_ms) { (void)timeout_ms; return 0; }
+
+int plat_fs_mtime(const char *path, int64_t *posix_seconds) {
+    struct stat st;
+    if (!path || stat(path, &st) != 0) return 0;
+    if (posix_seconds) *posix_seconds = (int64_t)st.st_mtime;
+    return 1;
+}
+
+int plat_fs_space(const char *path, uint64_t *free_bytes, uint64_t *total_bytes) {
+    (void)path;
+    if (free_bytes) *free_bytes = 16ull << 30;
+    if (total_bytes) *total_bytes = 64ull << 30;
+    return 1;
+}
+
+uint64_t plat_thread_cycles(uint32_t tid) {
+    (void)tid;
+    return 0;
+}
+
+void plat_thread_cycles_forget(uint32_t tid) {
+    (void)tid;
+}
+
+int plat_process_tune(char *why, size_t n) {
+    if (why && n) snprintf(why, n, "PS5 native");
+    return 1;
+}
+
+uintptr_t plat_code_start(uintptr_t pc) {
+    (void)pc;
+    return 0;
+}
+
+/* Auto-detect PS5 system language via sceSystemServiceParamGetInt(SCE_SYSTEM_SERVICE_PARAM_ID_LANG = 1). */
+const char *ps5_system_lang_code(int for_menu) {
+    static int cached_id = -2;
+    if (cached_id == -2) {
+        int32_t val = 1;
+        if (sceSystemServiceParamGetInt && sceSystemServiceParamGetInt(1, &val) == 0) {
+            cached_id = (int)val;
+        } else {
+            cached_id = 1;
+        }
+    }
+    switch (cached_id) {
+    case 0:  return "ja";
+    case 1:  return for_menu ? "en" : "en-US";
+    case 2:  return "fr";
+    case 3:  return "es";
+    case 4:  return "de";
+    case 5:  return "it";
+    case 6:  return "nl";
+    case 7:  return for_menu ? "pt-BR" : "pt";
+    case 8:  return "ru";
+    case 9:  return "ko";
+    case 10: return for_menu ? "zh-Hans" : "zh-TW";
+    case 11: return for_menu ? "zh-Hans" : "zh-CN";
+    case 17: return "pt-BR";
+    case 18: return for_menu ? "en" : "en-GB";
+    case 20: return for_menu ? "es" : "es-419";
+    case 22: return for_menu ? "fr" : "fr-CA";
+    default: return for_menu ? "en" : "en-US";
+    }
+}
 
 /* PS5 libkernel does not export fork() or isatty(); keep hidden so eboot.bin has zero unexported imports. */
 __attribute__((visibility("hidden")))

@@ -46,6 +46,8 @@ INSTALL_SIDE = {
     "ov_ability.c",
     "plugin_init.c",
     "freecam.c",
+    "exit_buttons.c",
+    "frame_rate.c",
 }
 
 PS5_BACKEND_SOURCES = [
@@ -277,6 +279,60 @@ def prepare_ps5_install_src(src: Path, work_dir: Path) -> Path:
             if anchor not in txt:
                 raise RuntimeError("PS5 romfs.c override failed: overlay_clash restbl_rel anchor not found")
             txt = txt.replace(anchor, patched, 1)
+        # Allow --eboot-only (Fast Update) builds to mount the existing romfs-index.bin + romfs.bin on PS5
+        # without requiring a full 15.86 GiB RomFS repack on PC.
+        romfs_repls = [
+            (
+                '    if (strcmp(hex, ROMFS_INDEX_SHA256))\n'
+                '        rt_fatal("RomFS index %s has SHA-256 %s, this build expects %s (rebuild with tools/build_game.py)", path, hex,\n'
+                '                 ROMFS_INDEX_SHA256);\n'
+                '    need(!memcmp(index_bytes, "TOTKRFS1", 8), "index format");\n'
+                '    memcpy(&file_count, index_bytes + 8, 8);\n'
+                '    memcpy(&strings_offset, index_bytes + 16, 8);\n'
+                '    need(file_count == ROMFS_FILE_COUNT && file_count < 1000000 && strings_offset == 24 + file_count * 24 &&\n'
+                '         strings_offset < index_size, "index layout");\n'
+                '    const char *previous = NULL;\n'
+                '    for (uint64_t i = 0; i < file_count; i++) {\n'
+                '        Entry e = entry(i);\n'
+                '        need(e.offset <= ROMFS_IMAGE_SIZE && e.size <= ROMFS_IMAGE_SIZE - e.offset, "file bounds");',
+                '    if (ROMFS_INDEX_SHA256[0] && strcmp(hex, ROMFS_INDEX_SHA256))\n'
+                '        rt_fatal("RomFS index %s has SHA-256 %s, this build expects %s (rebuild with tools/build_game.py)", path, hex,\n'
+                '                 ROMFS_INDEX_SHA256);\n'
+                '    need(!memcmp(index_bytes, "TOTKRFS1", 8), "index format");\n'
+                '    memcpy(&file_count, index_bytes + 8, 8);\n'
+                '    memcpy(&strings_offset, index_bytes + 16, 8);\n'
+                '    need(((ROMFS_FILE_COUNT == 0 && file_count > 0) || file_count == ROMFS_FILE_COUNT) && file_count < 1000000 &&\n'
+                '         strings_offset == 24 + file_count * 24 && strings_offset < index_size, "index layout");\n'
+                '    const char *previous = NULL;\n'
+                '    for (uint64_t i = 0; i < file_count; i++) {\n'
+                '        Entry e = entry(i);\n'
+                '        need(ROMFS_IMAGE_SIZE == 0 || (e.offset <= ROMFS_IMAGE_SIZE && e.size <= ROMFS_IMAGE_SIZE - e.offset), "file bounds");',
+            ),
+            (
+                '#ifdef ROMFS_MISSING\n'
+                '    rt_fatal("this build has no RomFS: tools/build_game.py found no index.json in its --romfs directory");\n'
+                '#else\n'
+                '    double t0 = now_s();',
+                '#if 0\n'
+                '    rt_fatal("this build has no RomFS: tools/build_game.py found no index.json in its --romfs directory");\n'
+                '#else\n'
+                '    double t0 = now_s();',
+            ),
+            (
+                '    if (sz.size != ROMFS_IMAGE_SIZE)\n'
+                '        rt_fatal("RomFS image %s has %llu bytes, the index was built for %llu", image_file,\n'
+                '                 (unsigned long long)sz.size, (unsigned long long)ROMFS_IMAGE_SIZE);\n'
+                '    rt_log("RomFS image %s: size ok (%llu bytes)", image_file, (unsigned long long)ROMFS_IMAGE_SIZE);',
+                '    if (ROMFS_IMAGE_SIZE != 0 && sz.size != ROMFS_IMAGE_SIZE)\n'
+                '        rt_fatal("RomFS image %s has %llu bytes, the index was built for %llu", image_file,\n'
+                '                 (unsigned long long)sz.size, (unsigned long long)ROMFS_IMAGE_SIZE);\n'
+                '    rt_log("RomFS image %s: size ok (%llu bytes)", image_file, (unsigned long long)sz.size);',
+            ),
+        ]
+        for old, new in romfs_repls:
+            if old not in txt:
+                raise RuntimeError(f"PS5 romfs.c override failed: missing anchor {old[:60]!r}")
+            txt = txt.replace(old, new, 1)
         out_dir = work_dir / "ps5_install_overrides"
         out_dir.mkdir(parents=True, exist_ok=True)
         dst = out_dir / src.name
@@ -1117,13 +1173,13 @@ def write_ps5_totk_ini(
     *,
     xlate_id: str = DEFAULT_PS5_XLATE_ID,
     output_res: str = "2560x1440",
-    render_scale: str = "75",
-    lang: str = "es-419",
+    render_scale: str = "100",
+    lang: str = "auto",
     pad_layout: str = "nintendo",
     prompts: str = "playstation",
     replay_async: int = 1,
-    ps5_hz: int = 120,
-    frame_gen: str = "fsr3",
+    ps5_hz: int = 60,
+    frame_gen: str = "off",
     fps_limit: str | int = 60,
     dynamic_res: int = 0,
     aniso: str | int = 8,
@@ -1139,11 +1195,12 @@ def write_ps5_totk_ini(
         "TOTK_ASYNC_PREEMPT=2\n"
         "TOTK_ZERO_LOCALS=0\n"
         "TOTK_PCORE=0\n"
-        "TOTK_PS5_CCX=1\n"
+        "TOTK_PS5_CCX=2\n"
         f"TOTK_PS5_HZ={int(ps5_hz)}\n"
         "TOTK_SYNC_AHEAD=1\n"
         "TOTK_SHADOW_DEFER=1\n"
         "TOTK_BIND_INC=1\n"
+        "TOTK_CUBEMAP_DIV=1\n"
         "TOTK_FG_OBJECTS=1\n"
         "TOTK_FG_TIMES=0\n"
         f"TOTK_XLATE_ID={xlate_id}\n"
@@ -1151,6 +1208,8 @@ def write_ps5_totk_ini(
         "\n"
         "[display]\n"
         "perf_overlay = fps\n"
+        "ps5_hud_mode = badge\n"
+        "ps5_hud_pos = tr\n"
         f"window_size = {output_res}\n"
         f"output_res = {output_res}\n"
         f"render_scale = {render_scale}\n"
@@ -1171,13 +1230,13 @@ def write_ps5_totk_ini(
         f"prompts = {prompts}\n"
         "\n"
         "[language]\n"
-        f"lang = {lang}\n"
+        + (f"lang = {lang}\n" if lang and lang != "auto" else "# lang = auto (PS5 system language)\n")
         + ("menu_lang = zh-Hans\n" if lang in ("zh-Hans", "zh-CN") else "")
         + "# shared_fonts = /data/totk-ps5/shared-fonts\n"
         "\n"
         "[performance]\n"
         f"replay_async = {replay_async}\n"
-        "replay_workers = 0\n"
+        "replay_workers = 3\n"
         "tex_released_mib = 256\n"
         "tex_vram_pressure = 85\n"
         "vram_headroom = 0\n",
@@ -1333,6 +1392,7 @@ def build_full_ps5_game(
             "-fno-builtin-bcmp",
             "-DRT_CPU_LEVEL=3",
             "-Dpreserve_most=noinline",
+            "-Dpreserve_all=noinline",
             "-Dvk_sync_finish=totk_vk_sync_finish",
             "-ffunction-sections",
             "-fdata-sections",
@@ -1352,6 +1412,8 @@ def build_full_ps5_game(
 
         gen_flags = common_flags + [
             "-O2",
+            "-DRT_FPFORM",
+            "-DRT_FPNATIVE",
             "-ffp-contract=off",
             "-g0",
             "-Wno-everything",

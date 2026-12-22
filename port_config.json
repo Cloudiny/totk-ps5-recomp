@@ -1,7 +1,7 @@
 {
   "slug": "totk",
   "title": "Tears of the Kingdom",
-  "version": "0.1.15",
+  "version": "0.1.16",
   "app_name": "PS5TotkBuilder",
   "title_id": "PPSA99199",
   "upstream_repo": "totk-linux-native-recomp",
@@ -15,14 +15,14 @@
   "flexible_memory_bytes": 754974720,
   "has_gui": false,
   "headless": true,
-  "supports_framegen": true,
+  "supports_framegen": false,
   "supports_fps_hud": true,
-  "supports_hud_position": false,
+  "supports_hud_position": true,
   "supports_mods": true,
   "gamebanana_game_id": 7617,
   "default_res": "2560x1440",
   "default_fps_cap": 60,
-  "default_framegen": "fsr3",
+  "default_framegen": "off",
   "default_fps_hud": true,
   "default_hud_pos": "top_right"
 }

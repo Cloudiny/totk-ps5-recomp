@@ -8,6 +8,7 @@
 #include "cfg.h"
 #include "gfx.h"
 #include "host.h"
+#include "loadwin.h"
 #include "platform/platform.h"
 
 extern void sha256(const void *data, size_t len, uint8_t out[32]);
@@ -56,6 +57,10 @@ int input_prompts_pick(void) { return 0; }
 const char *input_prompts_folder(int p) { (void)p; return NULL; }
 int romfs_shaped_prompts_ready(const char *a, unsigned w, unsigned h) { (void)a; (void)w; (void)h; return 0; }
 int SDL_SetClipboardText(const char *s) { (void)s; return 0; }
+void lw_begin(LwStage s) { (void)s; }
+void lw_end(LwStage s) { (void)s; }
+void lw_count(LwStage s, uint64_t total, uint64_t (*done)(void *ctx), void *ctx) { (void)s; (void)total; (void)done; (void)ctx; }
+void lw_count_end(LwStage s) { (void)s; }
 
 int main(int argc, char **argv) {
     if (argc < 2) {

@@ -129,6 +129,7 @@ def main() -> int:
         "-fno-builtin-bcmp",
         "-DRT_CPU_LEVEL=3",
         "-Dpreserve_most=noinline",
+        "-Dpreserve_all=noinline",
         "-ffunction-sections",
         "-fdata-sections",
         "-I",

@@ -297,11 +297,21 @@ static int16_t u8_axis_to_s16(uint8_t v) {
     return (int16_t)s;
 }
 
+extern void ps5_hud_toggle_l3r3(void) __attribute__((weak));
+
 void SDL_UpdateGamepads(void) {
     if (g_dualsense.handle >= 0) {
         Ps5PadData data;
         memset(&data, 0, sizeof(data));
         if (scePadReadState(g_dualsense.handle, &data) == 0) {
+            static uint32_t prev_buttons = 0;
+            uint32_t cur_b = data.buttons;
+            uint32_t pressed = cur_b & ~prev_buttons;
+            prev_buttons = cur_b;
+            if (((cur_b & (PS5_BTN_L3 | PS5_BTN_R3)) == (PS5_BTN_L3 | PS5_BTN_R3)) &&
+                ((pressed & (PS5_BTN_L3 | PS5_BTN_R3)) != 0)) {
+                if (ps5_hud_toggle_l3r3) ps5_hud_toggle_l3r3();
+            }
             bool was_connected = g_dualsense.connected;
             bool now_connected = data.connected != 0;
             g_dualsense.state = data;
@@ -371,6 +381,21 @@ SDL_JoystickID SDL_GetGamepadID(SDL_Gamepad *gamepad) {
 
 const char *SDL_GetGamepadName(SDL_Gamepad *gamepad) {
     (void)gamepad;
+    return "DualSense Wireless Controller";
+}
+
+SDL_GamepadType SDL_GetGamepadType(SDL_Gamepad *gamepad) {
+    (void)gamepad;
+    return SDL_GAMEPAD_TYPE_PS5;
+}
+
+SDL_GamepadType SDL_GetGamepadTypeForID(SDL_JoystickID id) {
+    (void)id;
+    return SDL_GAMEPAD_TYPE_PS5;
+}
+
+const char *SDL_GetGamepadNameForID(SDL_JoystickID id) {
+    (void)id;
     return "DualSense Wireless Controller";
 }
 
